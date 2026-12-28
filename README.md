@@ -4,7 +4,7 @@ Karaoke with live judges. The host picks a YouTube karaoke video and judges join
 
 ## Playlist
 
-Line up songs ahead of time with **+ Playlist**. The button is on every search result, and it appears next to **Sing** when you paste a YouTube link. The songs wait in the Playlist panel. When a round ends, **Next song** on the screen starts the next one, and it works in fullscreen too. **Skip to next** in the panel moves on in the middle of a song. The playlist lives in the host page, so reloading the page clears it.
+Line up songs ahead of time with **+ Playlist**. The button is on every search result, and it appears next to **Sing** when you paste a YouTube link. The songs wait in the Playlist panel, which shows the next four. **Show more** opens the rest. Drag a song up or down to change the order. On a touch screen, drag it by the dots on its left. When a round ends, **Next song** on the screen starts the next one, and it works in fullscreen too. **Skip to next** in the panel moves on in the middle of a song. The playlist lives in the host page, so reloading the page clears it.
 
 ## Fullscreen
 
