@@ -26,6 +26,25 @@ export function parseYouTubeId(input: string): string | null {
   return null;
 }
 
+export function thumbnailUrl(id: string) {
+  return `https://i.ytimg.com/vi/${encodeURIComponent(id)}/mqdefault.jpg`;
+}
+
+// Looks up a video's title through YouTube's oEmbed endpoint, which needs no API key.
+export async function fetchVideoTitle(id: string): Promise<string | null> {
+  try {
+    const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`;
+    const res = await fetch(
+      `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watchUrl)}`,
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { title?: string };
+    return data.title || null;
+  } catch {
+    return null;
+  }
+}
+
 // Minimal typings for the YouTube IFrame Player API.
 export type YTPlayer = {
   loadVideoById(id: string): void;

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { DataConnection, Peer } from "peerjs";
 import { PEER_PREFIX, type HostMessage, type JudgeMessage } from "@/lib/protocol";
 import { playBuzzer, unlockAudio } from "@/lib/buzzer";
+import { BigX } from "@/components/BigX";
 
 type ConnState = "connecting" | "connected" | "reconnecting" | "not-found";
 
@@ -41,7 +42,10 @@ export default function JudgePage() {
   if (room === null) {
     return (
       <main className="judge">
-        <p className="muted">Scan the QR code on the karaoke screen to join.</p>
+        <h1 className="logo">
+          KARAOKE <BigX state="on" className="logo-x" />
+        </h1>
+        <p className="judge-status">Scan the QR code on the karaoke screen to join.</p>
       </main>
     );
   }
@@ -50,10 +54,10 @@ export default function JudgePage() {
     return (
       <main className="judge">
         <h1 className="logo">
-          Karaoke <span className="logo-x">✕</span>
+          KARAOKE <BigX state="on" className="logo-x" />
         </h1>
         <form
-          className="join-form"
+          className="join-form panel"
           onSubmit={(e) => {
             e.preventDefault();
             unlockAudio(); // tapping Join unlocks sound on mobile
@@ -66,13 +70,14 @@ export default function JudgePage() {
           <label htmlFor="name">Your judge name</label>
           <input
             id="name"
+            className="field"
             value={name}
             maxLength={24}
             onChange={(e) => setName(e.target.value)}
             placeholder="e.g. Simon"
             autoFocus
           />
-          <button type="submit">Join as judge</button>
+          <button type="submit" className="btn">Take your seat</button>
         </form>
       </main>
     );
@@ -157,6 +162,7 @@ function JudgeButton({ room, name }: { room: string; name: string }) {
 
   const playing = state?.status === "playing";
   const canPress = connState === "connected" && playing && !voted;
+  const isRed = voted && !!state && state.status !== "idle";
 
   const pressX = () => {
     if (!canPress || !state) return;
@@ -176,24 +182,24 @@ function JudgeButton({ room, name }: { room: string; name: string }) {
 
   return (
     <main className={`judge ${state?.status === "lost" ? "judge-lost" : ""}`}>
-      <p className="judge-name">Judge {name}</p>
+      <p className="judge-name">Judge · {name}</p>
       {playing && state?.title && <p className="now-playing">♪ {state.title}</p>}
 
       <button
         type="button"
-        className={`big-x ${voted && state?.status !== "idle" ? "on" : ""}`}
+        className={`buzzer ${isRed ? "on" : ""}`}
         onClick={pressX}
         disabled={!canPress}
         aria-pressed={voted}
         aria-label="Press X"
       >
-        ✕
+        <BigX key={isRed ? "on" : "off"} state={isRed ? "on" : canPress ? "off" : "dim"} />
       </button>
 
       <p className="judge-status">{statusText}</p>
       {connState === "connected" && state && state.status !== "idle" && (
-        <p className="muted">
-          {state.xCount} / {state.judgeCount} judges pressed X
+        <p className="judge-count">
+          {state.xCount}/{state.judgeCount} judges pressed X
         </p>
       )}
     </main>

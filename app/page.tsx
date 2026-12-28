@@ -11,14 +11,38 @@ import {
   type HostMessage,
   type JudgeMessage,
 } from "@/lib/protocol";
-import { playBuzzer, playGameOver, unlockAudio } from "@/lib/buzzer";
-import { loadYouTubeApi, parseYouTubeId, type VideoResult, type YTPlayer } from "@/lib/youtube";
+import { isAudioRunning, playBuzzer, playGameOver, playJudgeJoin, unlockAudio } from "@/lib/buzzer";
+import {
+  fetchVideoTitle,
+  loadYouTubeApi,
+  parseYouTubeId,
+  thumbnailUrl,
+  type VideoResult,
+  type YTPlayer,
+} from "@/lib/youtube";
+import { BigX } from "@/components/BigX";
 
 type Judge = {
   id: string;
   name: string;
   conn: DataConnection | null;
   votedRound: number;
+};
+
+// A judge who just joined, waiting to be (or being) announced on the stage.
+type Arrival = {
+  key: number;
+  id: string;
+  name: string;
+};
+
+// How long each announcement stays up. Keep in sync with the `arrival` animation in globals.css.
+const ARRIVAL_MS = 2800;
+
+type PlaylistSong = {
+  key: number; // the same video can be added twice
+  id: string;
+  title?: string;
 };
 
 function randomRoomCode() {
@@ -39,7 +63,11 @@ export default function HostPage() {
   const roundRef = useRef(0);
   const statusRef = useRef<GameStatus>("idle");
   const titleRef = useRef<string | null>(null);
+  // The player takes a moment to load and only accepts commands once ready, so
+  // `playerRef` is set in onReady and `videoIdRef` remembers what should be on screen.
   const playerRef = useRef<YTPlayer | null>(null);
+  const playerRequestedRef = useRef(false);
+  const videoIdRef = useRef("");
   const playerElRef = useRef<HTMLDivElement>(null);
   const [videoError, setVideoError] = useState<string | null>(null);
 
@@ -82,6 +110,40 @@ export default function HostPage() {
     }
   }, [counts]);
 
+  // --- New judge announcements: shown one at a time, each with a sound ---
+  const [arrivals, setArrivals] = useState<Arrival[]>([]);
+  const arrivalKeyRef = useRef(0);
+  const arrival = arrivals.at(0);
+
+  const announceJudge = useCallback((id: string, name: string) => {
+    const key = ++arrivalKeyRef.current;
+    setArrivals((list) => [...list, { key, id, name }]);
+  }, []);
+
+  useEffect(() => {
+    if (!arrival) return;
+    if (isAudioRunning()) playJudgeJoin();
+    const timer = setTimeout(() => setArrivals((list) => list.slice(1)), ARRIVAL_MS);
+    return () => clearTimeout(timer);
+  }, [arrival]);
+
+  // Browsers keep sound muted until the first click or key press on the page.
+  const [soundOn, setSoundOn] = useState(false);
+  useEffect(() => {
+    const unlock = () => {
+      unlockAudio();
+      setSoundOn(true);
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+    window.addEventListener("pointerdown", unlock);
+    window.addEventListener("keydown", unlock);
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, []);
+
   // --- Peer (WebRTC) setup: the host's browser acts as the game server ---
   useEffect(() => {
     let peer: Peer | null = null;
@@ -96,12 +158,15 @@ export default function HostPage() {
           judgeId = msg.judgeId;
           const existing = judgesRef.current.get(judgeId);
           if (existing?.conn && existing.conn !== conn) existing.conn.close();
+          const name = msg.name.slice(0, 24) || "Judge";
           judgesRef.current.set(judgeId, {
             id: judgeId,
-            name: msg.name.slice(0, 24) || "Judge",
+            name,
             conn,
             votedRound: existing?.votedRound ?? 0,
           });
+          // Reconnecting judges are not announced again.
+          if (!existing) announceJudge(judgeId, name);
           broadcast();
         } else if (msg.type === "x" && judgeId) {
           const judge = judgesRef.current.get(judgeId);
@@ -157,7 +222,7 @@ export default function HostPage() {
       cancelled = true;
       peer?.destroy();
     };
-  }, [broadcast, checkLose]);
+  }, [broadcast, checkLose, announceJudge]);
 
   // --- YouTube player ---
   const selectVideo = useCallback(
@@ -167,20 +232,33 @@ export default function HostPage() {
       roundRef.current += 1;
       statusRef.current = "playing";
       titleRef.current = title ?? null;
+      videoIdRef.current = videoId;
       broadcast();
 
       if (playerRef.current) {
         playerRef.current.loadVideoById(videoId);
         return;
       }
+      // Still loading from an earlier pick: onReady catches up with this one.
+      if (playerRequestedRef.current) return;
+      playerRequestedRef.current = true;
 
       const YT = await loadYouTubeApi();
-      playerRef.current = new YT.Player(playerElRef.current!, {
-        videoId,
+      const firstVideoId = videoIdRef.current;
+      new YT.Player(playerElRef.current!, {
+        videoId: firstVideoId,
         width: "100%",
         height: "100%",
-        playerVars: { autoplay: 1, playsinline: 1, rel: 0 },
+        // fs: 0 hides YouTube's own fullscreen button, which would hide the judges' X's;
+        // our fullscreen button enlarges the whole stage instead.
+        playerVars: { autoplay: 1, playsinline: 1, rel: 0, fs: 0, iv_load_policy: 3 },
         events: {
+          onReady: (e) => {
+            playerRef.current = e.target;
+            // Catch up with whatever happened while the player was loading.
+            if (statusRef.current !== "playing") e.target.stopVideo();
+            else if (videoIdRef.current !== firstVideoId) e.target.loadVideoById(videoIdRef.current);
+          },
           onStateChange: (e) => {
             if (e.data === YT.PlayerState.PLAYING && !titleRef.current) {
               titleRef.current = e.target.getVideoData().title || null;
@@ -206,77 +284,209 @@ export default function HostPage() {
     [broadcast],
   );
 
+  // --- Playlist: songs waiting their turn; the host starts each one with a click ---
+  const [playlist, setPlaylist] = useState<PlaylistSong[]>([]);
+  const playlistKeyRef = useRef(0);
+  const nextSong = playlist.at(0);
+
+  const addToPlaylist = useCallback((id: string, title?: string) => {
+    const key = ++playlistKeyRef.current;
+    setPlaylist((list) => [...list, { key, id, title }]);
+    // Pasted links come without a title; look it up so the list is readable.
+    if (!title) {
+      void fetchVideoTitle(id).then((found) => {
+        if (found) setPlaylist((list) => list.map((s) => (s.key === key ? { ...s, title: found } : s)));
+      });
+    }
+  }, []);
+
+  const removeFromPlaylist = (key: number) => setPlaylist((list) => list.filter((s) => s.key !== key));
+
+  const playNext = () => {
+    if (!nextSong) return;
+    setPlaylist((list) => list.filter((s) => s.key !== nextSong.key));
+    void selectVideo(nextSong.id, nextSong.title);
+  };
+
+  // --- Fullscreen: the whole stage (video + X bar) goes fullscreen ---
+  const screenRef = useRef<HTMLDivElement>(null);
+  const pickerInputRef = useRef<HTMLInputElement>(null);
+  const [nativeFull, setNativeFull] = useState(false);
+  // Fallback for browsers without the Fullscreen API (e.g. iPhone Safari).
+  const [pseudoFull, setPseudoFull] = useState(false);
+  const isFull = nativeFull || pseudoFull;
+
+  useEffect(() => {
+    const onChange = () => setNativeFull(document.fullscreenElement === screenRef.current);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  const exitFullscreen = useCallback(() => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    setPseudoFull(false);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (document.fullscreenElement || pseudoFull) return exitFullscreen();
+    const el = screenRef.current;
+    if (el?.requestFullscreen) el.requestFullscreen().catch(() => setPseudoFull(true));
+    else setPseudoFull(true);
+  }, [pseudoFull, exitFullscreen]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "f" || e.key === "F") toggleFullscreen();
+      if (e.key === "Escape") setPseudoFull(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [toggleFullscreen]);
+
+  const pickAnother = () => {
+    exitFullscreen();
+    setTimeout(() => {
+      pickerInputRef.current?.focus();
+      pickerInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 100);
+  };
+
   const judges = [...judgesRef.current.values()];
+  const onlineJudges = judges.filter((j) => j.conn);
   const { judgeCount, xCount } = counts();
   const needed = judgeCount > 0 ? Math.ceil(judgeCount * LOSE_THRESHOLD) : 0;
   const status = statusRef.current;
+  const hasVoted = (j: Judge) => status !== "idle" && j.votedRound === roundRef.current;
 
   return (
     <main className="host">
       <header className="host-header">
         <h1 className="logo">
-          Karaoke <span className="logo-x">✕</span>
+          KARAOKE <BigX state="on" className="logo-x" />
         </h1>
         {titleRef.current && status !== "idle" && (
           <p className="now-playing">♪ {titleRef.current}</p>
+        )}
+        {!soundOn && (
+          <button type="button" className="sound-hint pulse">
+            Click anywhere to turn sound on
+          </button>
         )}
       </header>
 
       <div className="host-grid">
         <section className="stage">
-          <div className="player-frame">
-            {/* The YouTube API replaces the inner div with an iframe. */}
-            <div className="player-mount">
-              <div ref={playerElRef} />
-            </div>
-            {status === "idle" && !playerRef.current && (
-              <div className="player-placeholder">
-                <p>Pick a karaoke song to start</p>
+          <div
+            ref={screenRef}
+            className={`screen screen-frame ${isFull ? "is-full" : ""} ${pseudoFull ? "is-pseudo-full" : ""}`}
+          >
+            <div className="video-box">
+              {/* The YouTube API replaces the inner div with an iframe. */}
+              <div className="player-mount">
+                <div ref={playerElRef} />
               </div>
-            )}
-            {status === "lost" && (
-              <div className="overlay overlay-lost">
-                <div className="overlay-x">✕</div>
-                <h2>Eliminated!</h2>
-                <p>The judges have spoken. Pick another song below.</p>
-              </div>
-            )}
-            {status === "survived" && (
-              <div className="overlay overlay-survived">
-                <h2>You survived!</h2>
-                <p>Pick another song below.</p>
-              </div>
-            )}
-          </div>
 
-          <div className="x-row" aria-label={`${xCount} of ${judgeCount} judges pressed X`}>
-            {judgeCount === 0 ? (
-              <span className="muted">Waiting for judges to scan the QR code…</span>
-            ) : (
-              judges
-                .filter((j) => j.conn)
-                .map((j) => (
-                  <div key={j.id} className="x-slot">
-                    <span className={`x-mark ${j.votedRound === roundRef.current && status !== "idle" ? "on" : ""}`}>
-                      ✕
-                    </span>
+              {status === "idle" && !playerRef.current && (
+                <div className="player-placeholder">
+                  <p className="placeholder-title">{nextSong ? "READY TO SING" : "CHOOSE YOUR SONG"}</p>
+                  {nextSong ? (
+                    <button type="button" className="btn" onClick={playNext}>
+                      PLAY FIRST SONG
+                    </button>
+                  ) : (
+                    <p className="muted">Search or paste a YouTube link below</p>
+                  )}
+                </div>
+              )}
+              {status === "lost" && (
+                <div className="overlay overlay-lost">
+                  <BigX state="on" className="overlay-x" />
+                  <h2>ELIMINATED</h2>
+                  <p>The judges have spoken!</p>
+                  <button type="button" className="btn" onClick={nextSong ? playNext : pickAnother}>
+                    {nextSong ? "NEXT SONG" : "PICK ANOTHER SONG"}
+                  </button>
+                  {nextSong?.title && <p className="overlay-next">Up next: {nextSong.title}</p>}
+                </div>
+              )}
+              {status === "survived" && (
+                <div className="overlay overlay-survived">
+                  <h2>YOU'RE THROUGH!</h2>
+                  <p>The judges let you finish the song.</p>
+                  <button type="button" className="btn btn-gold" onClick={nextSong ? playNext : pickAnother}>
+                    NEXT SONG
+                  </button>
+                  {nextSong?.title && <p className="overlay-next">Up next: {nextSong.title}</p>}
+                </div>
+              )}
+            </div>
+
+            {isFull && (
+              <div className="hud">
+                <span className="hud-title">{titleRef.current ? `♪ ${titleRef.current}` : ""}</span>
+                {judgeCount > 0 && (
+                  <span className="hud-count">
+                    {xCount}/{judgeCount} X · {needed} TO LOSE
+                  </span>
+                )}
+              </div>
+            )}
+
+            {arrival && (
+              <div key={arrival.key} className="arrival" role="status">
+                <BigX state="off" className="arrival-x" />
+                <div className="arrival-text">
+                  <span className="arrival-label">New judge</span>
+                  <span className="arrival-name">{arrival.name}</span>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="fs-btn"
+              onClick={toggleFullscreen}
+              aria-label={isFull ? "Exit fullscreen" : "Fullscreen"}
+              title={isFull ? "Exit fullscreen (F)" : "Fullscreen (F)"}
+            >
+              <FullscreenIcon exit={isFull} />
+            </button>
+
+            <div className="x-bar" aria-label={`${xCount} of ${judgeCount} judges pressed X`}>
+              {onlineJudges.length === 0 ? (
+                <span className="x-bar-empty">Waiting for judges to scan the QR…</span>
+              ) : (
+                onlineJudges.map((j) => (
+                  <div
+                    key={`${j.id}-${hasVoted(j)}`}
+                    className={`x-slot ${hasVoted(j) ? "on" : ""} ${arrival?.id === j.id ? "fresh" : ""}`}
+                  >
+                    <BigX state={hasVoted(j) ? "on" : "off"} />
                     <span className="x-name">{j.name}</span>
                   </div>
                 ))
-            )}
+              )}
+            </div>
           </div>
 
           {videoError && <p className="error">{videoError}</p>}
-          <SongPicker onSelect={selectVideo} />
+          <SongPicker
+            onSelect={selectVideo}
+            onAdd={addToPlaylist}
+            addedIds={new Set(playlist.map((s) => s.id))}
+            inputRef={pickerInputRef}
+          />
         </section>
 
         <aside className="sidebar">
-          <div className="card qr-card">
-            <h2>Judges, scan to join</h2>
+          <div className="panel qr-card">
+            <h2>Scan to judge</h2>
             {joinUrl ? (
               <>
                 <div className="qr">
-                  <QRCodeSVG value={joinUrl} size={220} marginSize={2} />
+                  <QRCodeSVG value={joinUrl} size={200} marginSize={1} />
                 </div>
                 <p className="room-code">
                   Room <strong>{roomCode}</strong>
@@ -286,30 +496,59 @@ export default function HostPage() {
                 </a>
               </>
             ) : (
-              <p className="muted">{peerError ?? "Opening room…"}</p>
+              <p className="muted pulse">{peerError ?? "Opening room…"}</p>
             )}
             {peerError && joinUrl && <p className="error">{peerError}</p>}
           </div>
 
-          <div className="card">
-            <h2>Judges ({judgeCount})</h2>
+          <div className="panel">
+            <h2>Playlist · {playlist.length}</h2>
+            {nextSong ? (
+              <>
+                <ol className="playlist">
+                  {playlist.map((song) => (
+                    <li key={song.key}>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={thumbnailUrl(song.id)} alt="" />
+                      <span className="playlist-title">{song.title ?? "YouTube video"}</span>
+                      <button
+                        type="button"
+                        className="playlist-remove"
+                        onClick={() => removeFromPlaylist(song.key)}
+                        aria-label={`Remove ${song.title ?? "song"} from playlist`}
+                        title="Remove"
+                      >
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+                <button type="button" className="btn" onClick={playNext}>
+                  {status === "playing" ? "Skip to next" : "Play next song"}
+                </button>
+              </>
+            ) : (
+              <p className="muted">No songs lined up. Add some with “+ Playlist”.</p>
+            )}
+          </div>
+
+          <div className="panel">
+            <h2>Judges · {judgeCount}</h2>
             {judgeCount > 0 && (
               <p className="muted">
-                {xCount} / {judgeCount} X — {needed} needed to eliminate (
-                {Math.round(LOSE_THRESHOLD * 100)}%)
+                {xCount}/{judgeCount} X — {needed} needed to eliminate ({Math.round(LOSE_THRESHOLD * 100)}%)
               </p>
             )}
+            {judges.length === 0 && <p className="muted">No judges yet.</p>}
             <ul className="judge-list">
               {judges.map((j) => (
-                <li key={j.id} className={j.conn ? "" : "offline"}>
+                <li key={j.id} className={`${j.conn ? "" : "offline"} ${arrival?.id === j.id ? "fresh" : ""}`}>
                   <span>{j.name}</span>
-                  <span>
-                    {!j.conn
-                      ? "offline"
-                      : j.votedRound === roundRef.current && status !== "idle"
-                        ? "✕"
-                        : "—"}
-                  </span>
+                  {j.conn ? (
+                    <BigX state={hasVoted(j) ? "on" : "dim"} className="judge-list-x" />
+                  ) : (
+                    <span className="muted">offline</span>
+                  )}
                 </li>
               ))}
             </ul>
@@ -320,11 +559,39 @@ export default function HostPage() {
   );
 }
 
-function SongPicker({ onSelect }: { onSelect: (id: string, title?: string) => void }) {
+function FullscreenIcon({ exit }: { exit: boolean }) {
+  const d = exit
+    ? "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"
+    : "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5";
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d={d} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function SongPicker({
+  onSelect,
+  onAdd,
+  addedIds,
+  inputRef,
+}: {
+  onSelect: (id: string, title?: string) => void;
+  onAdd: (id: string, title?: string) => void;
+  addedIds: Set<string>;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+}) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<VideoResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const pastedId = parseYouTubeId(query);
+
+  const clear = () => {
+    setQuery("");
+    setResults([]);
+    setMessage(null);
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -332,12 +599,9 @@ function SongPicker({ onSelect }: { onSelect: (id: string, title?: string) => vo
     if (!text) return;
 
     // A pasted link or video id plays immediately.
-    const id = parseYouTubeId(text);
-    if (id) {
-      onSelect(id);
-      setQuery("");
-      setResults([]);
-      setMessage(null);
+    if (pastedId) {
+      onSelect(pastedId);
+      clear();
       return;
     }
 
@@ -364,22 +628,37 @@ function SongPicker({ onSelect }: { onSelect: (id: string, title?: string) => vo
     <div className="picker">
       <form onSubmit={submit} className="picker-form">
         <input
+          ref={inputRef}
+          className="field"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search a song or paste a YouTube link"
           aria-label="Search a song or paste a YouTube link"
         />
-        <button type="submit" disabled={loading}>
-          {loading ? "…" : "Go"}
+        {pastedId && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => {
+              onAdd(pastedId);
+              clear();
+            }}
+          >
+            + Playlist
+          </button>
+        )}
+        <button type="submit" className="btn" disabled={loading}>
+          {loading ? "…" : "Sing"}
         </button>
       </form>
       {message && <p className="muted">{message}</p>}
       {results.length > 0 && (
         <ul className="results">
           {results.map((r) => (
-            <li key={r.id}>
+            <li key={r.id} className="panel result-card">
               <button
                 type="button"
+                className="result-play"
                 onClick={() => {
                   onSelect(r.id, r.title);
                   setResults([]);
@@ -390,6 +669,16 @@ function SongPicker({ onSelect }: { onSelect: (id: string, title?: string) => vo
                 <img src={r.thumbnail} alt="" />
                 <span className="result-title">{r.title}</span>
                 <span className="result-channel">{r.channel}</span>
+              </button>
+              {/* Results stay open after adding so several songs can be lined up. */}
+              <button
+                type="button"
+                className="btn btn-ghost result-add"
+                disabled={addedIds.has(r.id)}
+                onClick={() => onAdd(r.id, r.title)}
+                aria-label={`Add ${r.title} to playlist`}
+              >
+                {addedIds.has(r.id) ? "✓ In playlist" : "+ Playlist"}
               </button>
             </li>
           ))}
