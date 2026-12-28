@@ -1,0 +1,75 @@
+export type VideoResult = {
+  id: string;
+  title: string;
+  channel: string;
+  thumbnail: string;
+};
+
+// Accepts any common YouTube URL form, or a bare 11-character video id.
+export function parseYouTubeId(input: string): string | null {
+  const text = input.trim();
+  if (/^[\w-]{11}$/.test(text)) return text;
+
+  try {
+    const url = new URL(text);
+    const host = url.hostname.replace(/^www\.|^m\./, "");
+    if (host === "youtu.be") return url.pathname.slice(1, 12) || null;
+    if (host === "youtube.com" || host === "music.youtube.com") {
+      const v = url.searchParams.get("v");
+      if (v) return v;
+      const match = url.pathname.match(/^\/(?:embed|shorts|live|v)\/([\w-]{11})/);
+      if (match) return match[1];
+    }
+  } catch {
+    // not a URL
+  }
+  return null;
+}
+
+// Minimal typings for the YouTube IFrame Player API.
+export type YTPlayer = {
+  loadVideoById(id: string): void;
+  stopVideo(): void;
+  destroy(): void;
+  getVideoData(): { title?: string };
+};
+
+type YTNamespace = {
+  Player: new (
+    el: HTMLElement,
+    opts: {
+      videoId?: string;
+      width?: string;
+      height?: string;
+      playerVars?: Record<string, number | string>;
+      events?: {
+        onReady?: (e: { target: YTPlayer }) => void;
+        onStateChange?: (e: { data: number; target: YTPlayer }) => void;
+        onError?: (e: { data: number }) => void;
+      };
+    },
+  ) => YTPlayer;
+  PlayerState: { ENDED: 0; PLAYING: 1 };
+};
+
+declare global {
+  interface Window {
+    YT?: YTNamespace;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
+let apiPromise: Promise<YTNamespace> | null = null;
+
+export function loadYouTubeApi(): Promise<YTNamespace> {
+  if (window.YT?.Player) return Promise.resolve(window.YT);
+  if (!apiPromise) {
+    apiPromise = new Promise((resolve) => {
+      window.onYouTubeIframeAPIReady = () => resolve(window.YT!);
+      const script = document.createElement("script");
+      script.src = "https://www.youtube.com/iframe_api";
+      document.head.appendChild(script);
+    });
+  }
+  return apiPromise;
+}
