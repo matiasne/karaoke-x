@@ -7,10 +7,12 @@ import {
   hasLost,
   LOSE_THRESHOLD,
   PEER_PREFIX,
+  type GameMode,
   type GameStatus,
   type HostMessage,
   type JudgeMessage,
 } from "@/lib/protocol";
+import { clampScore, scoreStyle } from "@/lib/score";
 import { isAudioRunning, playBuzzer, playGameOver, playJudgeJoin, unlockAudio } from "@/lib/buzzer";
 import {
   fetchVideoTitle,
@@ -27,6 +29,7 @@ type Judge = {
   name: string;
   conn: DataConnection | null;
   votedRound: number;
+  score: number | null; // for the current round; cleared when the next song starts
 };
 
 // A judge who just joined, waiting to be (or being) announced on the stage.
@@ -63,6 +66,7 @@ export default function HostPage() {
   // Authoritative game state lives in refs so PeerJS callbacks always see
   // the latest values; `rerender` refreshes the UI after each change.
   const judgesRef = useRef(new Map<string, Judge>());
+  const modeRef = useRef<GameMode>("x");
   const roundRef = useRef(0);
   const statusRef = useRef<GameStatus>("idle");
   const titleRef = useRef<string | null>(null);
@@ -77,34 +81,46 @@ export default function HostPage() {
   const counts = useCallback(() => {
     let judgeCount = 0;
     let xCount = 0;
+    let scoreCount = 0;
+    let scoreSum = 0;
     for (const j of judgesRef.current.values()) {
       if (!j.conn) continue;
       judgeCount++;
       if (j.votedRound === roundRef.current) xCount++;
+      if (j.score !== null) {
+        scoreCount++;
+        scoreSum += j.score;
+      }
     }
-    return { judgeCount, xCount };
+    const average = scoreCount > 0 ? Math.round(scoreSum / scoreCount) : null;
+    return { judgeCount, xCount, scoreCount, average };
   }, []);
 
   const broadcast = useCallback(() => {
-    const { judgeCount, xCount } = counts();
+    const { judgeCount, xCount, scoreCount, average } = counts();
     for (const j of judgesRef.current.values()) {
       if (!j.conn?.open) continue;
       const msg: HostMessage = {
         type: "state",
+        mode: modeRef.current,
         round: roundRef.current,
         status: statusRef.current,
         title: titleRef.current,
         voted: j.votedRound === roundRef.current,
         xCount,
         judgeCount,
+        score: j.score,
+        scoreCount,
+        average,
       };
       j.conn.send(msg);
     }
     rerender();
   }, [counts, rerender]);
 
+  // Only X mode stops a song; in score mode it always plays to the end.
   const checkLose = useCallback(() => {
-    if (statusRef.current !== "playing") return;
+    if (modeRef.current !== "x" || statusRef.current !== "playing") return;
     const { judgeCount, xCount } = counts();
     if (hasLost(xCount, judgeCount)) {
       statusRef.current = "lost";
@@ -167,6 +183,7 @@ export default function HostPage() {
             name,
             conn,
             votedRound: existing?.votedRound ?? 0,
+            score: existing?.score ?? null,
           });
           // Reconnecting judges are not announced again.
           if (!existing) announceJudge(judgeId, name);
@@ -182,6 +199,13 @@ export default function HostPage() {
             judge.votedRound = roundRef.current;
             playBuzzer(0.4);
             checkLose();
+          }
+          broadcast();
+        } else if (msg.type === "score" && judgeId) {
+          const judge = judgesRef.current.get(judgeId);
+          // Scores stay open after the song ends, until the next one starts.
+          if (judge && statusRef.current !== "idle" && msg.round === roundRef.current) {
+            judge.score = clampScore(msg.value);
           }
           broadcast();
         }
@@ -233,6 +257,7 @@ export default function HostPage() {
       unlockAudio(); // user gesture: lets the host screen play buzzers later
       setVideoError(null);
       roundRef.current += 1;
+      for (const j of judgesRef.current.values()) j.score = null;
       statusRef.current = "playing";
       titleRef.current = title ?? null;
       videoIdRef.current = videoId;
@@ -274,6 +299,8 @@ export default function HostPage() {
           },
           onError: (e) => {
             statusRef.current = "idle";
+            // The round is off, and so are the scores given for it.
+            for (const j of judgesRef.current.values()) j.score = null;
             setVideoError(
               e.data === 101 || e.data === 150
                 ? "This video doesn't allow embedding. Pick another one."
@@ -365,10 +392,18 @@ export default function HostPage() {
     }, 100);
   };
 
+  const setMode = (next: GameMode) => {
+    modeRef.current = next;
+    // Back in X mode, the X's pressed before the switch still count.
+    checkLose();
+    broadcast();
+  };
+
   const judges = [...judgesRef.current.values()];
   const onlineJudges = judges.filter((j) => j.conn);
-  const { judgeCount, xCount } = counts();
+  const { judgeCount, xCount, scoreCount, average } = counts();
   const needed = judgeCount > 0 ? Math.ceil(judgeCount * LOSE_THRESHOLD) : 0;
+  const mode = modeRef.current;
   const status = statusRef.current;
   const hasVoted = (j: Judge) => status !== "idle" && j.votedRound === roundRef.current;
 
@@ -386,6 +421,25 @@ export default function HostPage() {
             Click anywhere to turn sound on
           </button>
         )}
+        <div className="mode-switch" role="group" aria-label="Game mode">
+          <span>Mode</span>
+          <button
+            type="button"
+            aria-pressed={mode === "x"}
+            title="The judges press X. Enough X's stop the song."
+            onClick={() => setMode("x")}
+          >
+            X
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === "score"}
+            title="The judges score the singer from 0 to 100."
+            onClick={() => setMode("score")}
+          >
+            Score
+          </button>
+        </div>
       </header>
 
       <div className="host-grid">
@@ -434,7 +488,23 @@ export default function HostPage() {
                   {nextSong?.title && <p className="overlay-next">Up next: {nextSong.title}</p>}
                 </div>
               )}
-              {status === "survived" && (
+              {status === "survived" && mode === "score" && (
+                <div className="overlay overlay-score" style={scoreStyle(average)}>
+                  <p className="overlay-label">Final score</p>
+                  <h2>{average ?? "?"}</h2>
+                  <span className="score-scale score-meter" />
+                  <p>
+                    {scoreCount > 0
+                      ? `${scoreCount} of ${judgeCount} judges scored`
+                      : "Waiting for the judges to score…"}
+                  </p>
+                  <button type="button" className="btn btn-gold" onClick={nextSong ? playNext : pickAnother}>
+                    NEXT SONG
+                  </button>
+                  {nextSong?.title && <p className="overlay-next">Up next: {nextSong.title}</p>}
+                </div>
+              )}
+              {status === "survived" && mode === "x" && (
                 <div className="overlay overlay-survived">
                   <h2>YOU'RE THROUGH!</h2>
                   <p>The judges let you finish the song.</p>
@@ -449,11 +519,12 @@ export default function HostPage() {
             {isFull && (
               <div className="hud">
                 <span className="hud-title">{titleRef.current ? `♪ ${titleRef.current}` : ""}</span>
-                {judgeCount > 0 && (
+                {judgeCount > 0 && mode === "x" && (
                   <span className="hud-count">
                     {xCount}/{judgeCount} X · {needed} TO LOSE
                   </span>
                 )}
+                {judgeCount > 0 && mode === "score" && <ScoreTotal average={average} className="hud-count" />}
               </div>
             )}
 
@@ -477,19 +548,29 @@ export default function HostPage() {
               <FullscreenIcon exit={isFull} />
             </button>
 
-            <div className="x-bar" aria-label={`${xCount} of ${judgeCount} judges pressed X`}>
+            <div
+              className="x-bar"
+              aria-label={
+                mode === "x"
+                  ? `${xCount} of ${judgeCount} judges pressed X`
+                  : `${scoreCount} of ${judgeCount} judges scored, average ${average ?? "not set"}`
+              }
+            >
               {onlineJudges.length === 0 ? (
                 <span className="x-bar-empty">Waiting for judges to scan the QR…</span>
               ) : (
-                onlineJudges.map((j) => (
-                  <div
-                    key={`${j.id}-${hasVoted(j)}`}
-                    className={`x-slot ${hasVoted(j) ? "on" : ""} ${arrival?.id === j.id ? "fresh" : ""}`}
-                  >
-                    <BigX state={hasVoted(j) ? "on" : "off"} />
-                    <span className="x-name">{j.name}</span>
-                  </div>
-                ))
+                onlineJudges.map((j) => {
+                  const lit = mode === "x" && hasVoted(j);
+                  return (
+                    <div
+                      key={`${j.id}-${lit}`}
+                      className={`x-slot ${lit ? "on" : ""} ${arrival?.id === j.id ? "fresh" : ""}`}
+                    >
+                      {mode === "x" ? <BigX state={lit ? "on" : "off"} /> : <ScoreLight score={j.score} />}
+                      <span className="x-name">{j.name}</span>
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>
@@ -540,20 +621,32 @@ export default function HostPage() {
 
           <div className="panel">
             <h2>Judges · {judgeCount}</h2>
-            {judgeCount > 0 && (
+            {judgeCount > 0 && mode === "x" && (
               <p className="muted">
                 {xCount}/{judgeCount} X — {needed} needed to eliminate ({Math.round(LOSE_THRESHOLD * 100)}%)
               </p>
+            )}
+            {judgeCount > 0 && mode === "score" && (
+              <>
+                <ScoreTotal average={average} />
+                <p className="muted">
+                  {scoreCount}/{judgeCount} judges scored
+                </p>
+              </>
             )}
             {judges.length === 0 && <p className="muted">No judges yet.</p>}
             <ul className="judge-list">
               {judges.map((j) => (
                 <li key={j.id} className={`${j.conn ? "" : "offline"} ${arrival?.id === j.id ? "fresh" : ""}`}>
                   <span>{j.name}</span>
-                  {j.conn ? (
+                  {!j.conn ? (
+                    <span className="muted">offline</span>
+                  ) : mode === "x" ? (
                     <BigX state={hasVoted(j) ? "on" : "dim"} className="judge-list-x" />
                   ) : (
-                    <span className="muted">offline</span>
+                    <strong className="judge-list-score" style={scoreStyle(j.score)}>
+                      {j.score ?? "–"}
+                    </strong>
                   )}
                 </li>
               ))}
@@ -573,6 +666,27 @@ function FullscreenIcon({ exit }: { exit: boolean }) {
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d={d} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
+  );
+}
+
+// A judge's light on the desk in score mode: their score in its color, or a dash until they give one.
+function ScoreLight({ score }: { score: number | null }) {
+  return (
+    <svg className="score-light" viewBox="0 0 100 100" style={scoreStyle(score)} aria-hidden="true">
+      <text x="50" y="50" dy="0.36em" textAnchor="middle">
+        {score ?? "–"}
+      </text>
+    </svg>
+  );
+}
+
+// The judges' average: the red-to-green bar lit up to it, and the number.
+function ScoreTotal({ average, className = "" }: { average: number | null; className?: string }) {
+  return (
+    <div className={`score-total ${className}`} style={scoreStyle(average)}>
+      <span className="score-scale score-meter" />
+      <strong>{average ?? "–"}</strong>
+    </div>
   );
 }
 

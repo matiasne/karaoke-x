@@ -3,19 +3,27 @@
 
 export type GameStatus = "idle" | "playing" | "lost" | "survived";
 
+// How the judges judge. "x": enough X's stop the song. "score": each judge gives a score.
+export type GameMode = "x" | "score";
+
 export type HostMessage = {
   type: "state";
+  mode: GameMode;
   round: number;
   status: GameStatus;
   title: string | null;
   voted: boolean; // has this judge already pressed X this round
   xCount: number;
   judgeCount: number;
+  score: number | null; // this judge's score this round, if they gave one
+  scoreCount: number; // judges who gave a score this round
+  average: number | null; // the average of those scores
 };
 
 export type JudgeMessage =
   | { type: "hello"; judgeId: string; name: string }
-  | { type: "x"; round: number };
+  | { type: "x"; round: number }
+  | { type: "score"; round: number; value: number };
 
 // Fraction of connected judges that must press X to eliminate the singer.
 export const LOSE_THRESHOLD = 0.75;

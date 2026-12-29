@@ -17,6 +17,8 @@
   --badge: #3a3a48;
   /* Easing that overshoots a little, for a bouncy feel. */
   --pop: cubic-bezier(0.3, 1.6, 0.5, 1);
+  /* Score mode's scale, red at 0 to green at 100. Keep in sync with scoreColor() in lib/score.ts. */
+  --score-scale: linear-gradient(90deg, hsl(355 100% 55%), hsl(60 100% 55%), hsl(125 100% 55%));
   --font-display-stack: var(--font-display), "Arial Narrow", Impact, sans-serif;
   --font-body-stack: var(--font-body), system-ui, -apple-system, "Segoe UI", sans-serif;
 }
@@ -303,6 +305,54 @@ a:focus-visible {
     0 0 26px rgba(255, 26, 46, 0.35);
 }
 
+/* Score mode's red-to-green bar. An element with --score set (see scoreStyle in lib/score.ts)
+   lights it up to that score and leaves the rest dim; with no score, all of it is dim. */
+.score-scale {
+  position: relative;
+  background: var(--score-scale);
+}
+
+.score-scale::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: rgba(5, 5, 8, 0.8);
+  clip-path: inset(0 0 0 calc(var(--score, 0) * 1%));
+  transition: clip-path 0.3s ease-out;
+}
+
+/* The slim bar that shows the judges' average on the host screen */
+.score-meter {
+  display: block;
+  height: 14px;
+  border-radius: 999px;
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.3),
+    0 3px 0 2px var(--ink);
+}
+
+/* The average as a number, next to its bar */
+.score-total {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.score-total .score-meter {
+  flex: 1;
+}
+
+.score-total strong {
+  min-width: 1.5em;
+  font-family: var(--font-display-stack);
+  font-weight: 400;
+  font-size: 1.9rem;
+  line-height: 1;
+  text-align: right;
+  color: var(--score-color, var(--muted));
+}
+
 /* Small rounded labels */
 .now-playing,
 .sound-hint,
@@ -384,6 +434,60 @@ a:focus-visible {
   gap: 24px;
   margin-bottom: 20px;
   min-width: 0;
+}
+
+/* X mode or score mode: two keys in one slot, and the one in play is lit. */
+.mode-switch {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 4px;
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  border-radius: 14px;
+  background: var(--slot);
+  box-shadow: inset 0 3px 8px rgba(0, 0, 0, 0.8);
+}
+
+/* The sound hint has already pushed itself to the right. */
+.sound-hint + .mode-switch {
+  margin-left: 0;
+}
+
+.mode-switch span {
+  padding: 0 6px 0 10px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.mode-switch button {
+  padding: 5px 16px 4px;
+  border: 0;
+  border-radius: 9px;
+  font-family: var(--font-display-stack);
+  font-size: 0.95rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: none;
+  transition: color 0.15s;
+}
+
+.mode-switch button:hover {
+  color: #fff;
+}
+
+.mode-switch button[aria-pressed="true"] {
+  color: #fff;
+  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.35);
+  background: linear-gradient(180deg, var(--red-hi), var(--red) 50%, #c80b1d);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.5),
+    0 2px 0 var(--red-lo);
 }
 
 .host-grid {
@@ -715,6 +819,37 @@ a:focus-visible {
     beat 1.4s ease-in-out 0.5s infinite;
 }
 
+/* Score mode's verdict: the judges' average, with the screen lit in its color on the scale. */
+.overlay-score {
+  --rays: color-mix(in srgb, var(--score-color, #fff) 20%, transparent);
+  background: radial-gradient(
+    circle at 50% 42%,
+    color-mix(in srgb, var(--score-color, #6b6c7c) 42%, #000),
+    rgba(5, 5, 8, 0.97) 72%
+  );
+}
+
+.overlay-score h2 {
+  font-size: clamp(3rem, 10vw, 8.5rem);
+  color: var(--score-color, var(--muted));
+  text-shadow:
+    0 0.05em 0 var(--ink),
+    0 0 0.4em var(--score-color, transparent);
+  animation: pop-in 0.5s var(--pop) both;
+}
+
+.overlay-score .score-meter {
+  width: min(64%, 520px);
+  height: clamp(12px, 1.6vw, 22px);
+}
+
+.overlay-label {
+  font-weight: 700;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.8);
+}
+
 .overlay-next {
   max-width: 90%;
   font-size: 0.8em;
@@ -774,7 +909,8 @@ a:focus-visible {
 }
 
 /* The light housing */
-.x-slot .big-x {
+.x-slot .big-x,
+.x-slot .score-light {
   padding: 16%;
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 18%;
@@ -782,6 +918,27 @@ a:focus-visible {
   box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.8);
   filter: none;
   transition: box-shadow 0.2s, background 0.2s, border-color 0.2s;
+}
+
+/* In score mode the housing holds the judge's score, lit in its color on the scale. */
+.score-light {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.x-slot .score-light {
+  border-color: var(--score-color, rgba(255, 255, 255, 0.16));
+  box-shadow:
+    inset 0 2px 10px rgba(0, 0, 0, 0.8),
+    0 0 22px -4px var(--score-color, transparent);
+}
+
+/* Sized in the units of the SVG's viewBox, so the number grows with the housing. */
+.score-light text {
+  font-family: var(--font-display-stack);
+  font-size: 60px;
+  fill: var(--score-color, #5a5866);
 }
 
 .x-slot.on .big-x {
@@ -877,6 +1034,22 @@ a:focus-visible {
   letter-spacing: 0.1em;
 }
 
+/* In score mode it holds the average and its bar instead. */
+.hud-count.score-total {
+  gap: clamp(10px, 1.2vw, 18px);
+  padding-left: 18px;
+  border-color: var(--score-color, rgba(255, 255, 255, 0.3));
+}
+
+.hud-count .score-meter {
+  flex: none;
+  width: clamp(100px, 16vw, 280px);
+}
+
+.hud-count strong {
+  font-size: clamp(1.4rem, 2.2vw, 2.4rem);
+}
+
 /* ----- New judge announcement: a TV-style name strap over the stage ----- */
 
 .arrival {
@@ -950,7 +1123,8 @@ a:focus-visible {
   animation: slot-pop 0.7s cubic-bezier(0.2, 1.5, 0.4, 1);
 }
 
-.x-slot.fresh:not(.on) .big-x {
+.x-slot.fresh:not(.on) .big-x,
+.x-slot.fresh .score-light {
   border-color: #fff;
   box-shadow:
     inset 0 2px 10px rgba(0, 0, 0, 0.8),
@@ -1525,6 +1699,16 @@ a:focus-visible {
   filter: drop-shadow(0 0 6px var(--red));
 }
 
+/* Score mode: the judge's score takes the place of the X. */
+.judge-list-score {
+  flex-shrink: 0;
+  font-family: var(--font-display-stack);
+  font-weight: 400;
+  font-size: 1.15rem;
+  line-height: 1;
+  color: var(--score-color, var(--muted));
+}
+
 /* ---------- Judge (phone) ---------- */
 
 .judge {
@@ -1631,6 +1815,83 @@ a:focus-visible {
 
 .buzzer.on .big-x {
   animation: slam 0.35s cubic-bezier(0.2, 1.5, 0.4, 1);
+}
+
+/* Score mode: the judge's score, big, over the bar that sets it. */
+.score-pad {
+  width: min(86vw, 380px);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  transition: opacity 0.2s;
+}
+
+/* Dimmed while there is no song to score, like the buzzer. */
+.score-pad:has([aria-disabled="true"]) {
+  opacity: 0.5;
+}
+
+.score-value {
+  font-family: var(--font-display-stack);
+  font-size: clamp(5.5rem, 36vw, 10rem);
+  line-height: 1;
+  color: var(--score-color, var(--badge));
+  text-shadow:
+    0 0.05em 0 var(--ink),
+    0 0 0.35em var(--score-color, transparent);
+}
+
+/* The bar a judge presses and drags: chunky, on the hard shadow of a game piece. */
+.score-bar {
+  height: 72px;
+  border-radius: 18px;
+  box-shadow:
+    0 0 0 3px var(--ink),
+    0 8px 0 3px var(--ink),
+    0 24px 44px rgba(0, 0, 0, 0.6);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* The lit part keeps up with the finger. */
+.score-bar::before {
+  transition: none;
+}
+
+.score-bar:focus-visible {
+  outline: 3px solid var(--gold);
+  outline-offset: 8px;
+}
+
+.score-bar[aria-disabled="true"] {
+  cursor: default;
+}
+
+/* The handle stands taller than the bar, centered on the score. */
+.score-bar-thumb {
+  position: absolute;
+  top: -10px;
+  bottom: -10px;
+  left: calc(var(--score) * 1%);
+  width: 22px;
+  margin-left: -11px;
+  border: 3px solid var(--ink);
+  border-radius: 11px;
+  background: linear-gradient(180deg, #fff, #c5c7d3);
+  box-shadow: 0 4px 0 var(--ink);
+  pointer-events: none;
+}
+
+.score-ends {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--muted);
 }
 
 .judge-status {

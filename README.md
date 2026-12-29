@@ -2,13 +2,20 @@
 
 Karaoke with live judges. The host picks a YouTube karaoke video and judges join from their phones by scanning a QR code. Each judge gets one big X button. Pressing it turns the X from white to red and plays a "wrong answer" buzzer. When **75%** of the connected judges have pressed X, the video stops and the singer is eliminated. Then the host picks another song and every X resets.
 
+## Modes
+
+The **Mode** switch at the top of the host screen picks how the judges judge. It can be changed at any time, even in the middle of a song.
+
+- **X** is the game described above.
+- **Score** gives each judge a bar that runs from red to green in place of the X button. Sliding along it sets a score from 0 to 100. Each judge's score shows on the desk in its color, next to the average of all of them. Nobody is eliminated: the song plays to the end, and then the screen shows the average as the final score. Judges can still set or change their score after the song ends, until the next one starts.
+
 ## Playlist
 
 Line up songs ahead of time with **+ Playlist**. The button is on every search result, and it appears next to **Sing** when you paste a YouTube link. The songs wait in the Playlist panel, which shows the next four. **Show more** opens the rest. Drag a song up or down to change the order. On a touch screen, drag it by the dots on its left. When a round ends, **Next song** on the screen starts the next one, and it works in fullscreen too. **Skip to next** in the panel moves on in the middle of a song. The playlist lives in the host page, so reloading the page clears it.
 
 ## Fullscreen
 
-Click the fullscreen button on the judges' desk (or press **F**) to fill the screen with the video. The judges' X's stay pinned on top of the video at the bottom. Press **F** or **Esc** to leave.
+Click the fullscreen button on the judges' desk (or press **F**) to fill the screen with the video. The judges' X's (or their scores) stay pinned on top of the video at the bottom. Press **F** or **Esc** to leave.
 
 ## How it works (no database)
 
@@ -21,8 +28,8 @@ Click the fullscreen button on the judges' desk (or press **F**) to fill the scr
 
 | Route | Who | What |
 |---|---|---|
-| `/` | Host (TV / laptop) | Song picker, YouTube player, QR code, judge X's |
-| `/judge?room=CODE` | Judges (phones) | Big X button |
+| `/` | Host (TV / laptop) | Song picker, YouTube player, QR code, judge X's or scores |
+| `/judge?room=CODE` | Judges (phones) | Big X button, or the score bar |
 | `/api/search` | — | Optional YouTube search proxy |
 
 ## Run locally
