@@ -49,7 +49,46 @@ type PlaylistSong = {
   key: number; // the same video can be added twice
   id: string;
   title?: string;
+  singer?: string;
 };
+
+// Longest name a singer can have, the same as a judge's.
+const SINGER_NAME_MAX = 24;
+
+// What one song earned its singer. The leaderboard adds these up for each singer.
+type Result = {
+  singer: string;
+  score: number | null; // the judges' total, if any of them scored the song
+  xs: number;
+};
+
+// A singer's row on the leaderboard.
+type Standing = {
+  name: string;
+  songs: number;
+  score: number | null; // null if none of their songs was scored
+  xs: number;
+};
+
+// Adds up each singer's results and puts the best first: the highest score, then the fewest X's.
+function rankSingers(results: Result[]) {
+  const bySinger = new Map<string, Standing>();
+  for (const r of results) {
+    // "ana" and "Ana" are the same singer.
+    const key = r.singer.toLowerCase();
+    const row = bySinger.get(key) ?? { name: r.singer, songs: 0, score: null, xs: 0 };
+    row.songs++;
+    row.xs += r.xs;
+    if (r.score !== null) row.score = (row.score ?? 0) + r.score;
+    bySinger.set(key, row);
+  }
+  return [...bySinger.values()].sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || a.xs - b.xs);
+}
+
+// How a song is named on screen: who sings it, if known, and its title.
+function songLabel(singer?: string | null, title?: string | null) {
+  return [singer?.trim(), title].filter(Boolean).join(" · ");
+}
 
 function randomRoomCode() {
   const chars = "abcdefghjkmnpqrstuvwxyz23456789";
@@ -69,7 +108,12 @@ export default function HostPage() {
   const modeRef = useRef<GameMode>("x");
   const roundRef = useRef(0);
   const statusRef = useRef<GameStatus>("idle");
+  // Score mode keeps the final score secret until the host asks to see it.
+  const revealedRef = useRef(false);
   const titleRef = useRef<string | null>(null);
+  const singerRef = useRef<string | null>(null);
+  // What the songs before this one earned their singers.
+  const resultsRef = useRef<Result[]>([]);
   // The player takes a moment to load and only accepts commands once ready, so
   // `playerRef` is set in onReady and `videoIdRef` remembers what should be on screen.
   const playerRef = useRef<YTPlayer | null>(null);
@@ -82,22 +126,30 @@ export default function HostPage() {
     let judgeCount = 0;
     let xCount = 0;
     let scoreCount = 0;
-    let scoreSum = 0;
+    let total = 0;
     for (const j of judgesRef.current.values()) {
       if (!j.conn) continue;
       judgeCount++;
       if (j.votedRound === roundRef.current) xCount++;
       if (j.score !== null) {
         scoreCount++;
-        scoreSum += j.score;
+        total += j.score;
       }
     }
-    const average = scoreCount > 0 ? Math.round(scoreSum / scoreCount) : null;
-    return { judgeCount, xCount, scoreCount, average };
+    return { judgeCount, xCount, scoreCount, total };
   }, []);
 
+  // What the song on screen earned its singer, once it is over. A song with no singer earns
+  // nothing, and neither does one that was skipped or could not be played.
+  const roundResult = useCallback((): Result | null => {
+    const over = statusRef.current === "lost" || statusRef.current === "survived";
+    if (!over || !singerRef.current) return null;
+    const { xCount, scoreCount, total } = counts();
+    return { singer: singerRef.current, score: scoreCount > 0 ? total : null, xs: xCount };
+  }, [counts]);
+
   const broadcast = useCallback(() => {
-    const { judgeCount, xCount, scoreCount, average } = counts();
+    const { judgeCount, xCount, scoreCount, total } = counts();
     for (const j of judgesRef.current.values()) {
       if (!j.conn?.open) continue;
       const msg: HostMessage = {
@@ -111,7 +163,7 @@ export default function HostPage() {
         judgeCount,
         score: j.score,
         scoreCount,
-        average,
+        total: revealedRef.current ? total : null,
       };
       j.conn.send(msg);
     }
@@ -253,13 +305,18 @@ export default function HostPage() {
 
   // --- YouTube player ---
   const selectVideo = useCallback(
-    async (videoId: string, title?: string) => {
+    async (videoId: string, title?: string, singer?: string) => {
       unlockAudio(); // user gesture: lets the host screen play buzzers later
       setVideoError(null);
+      // The song that was on screen can no longer change, so its result is kept.
+      const result = roundResult();
+      if (result) resultsRef.current.push(result);
       roundRef.current += 1;
       for (const j of judgesRef.current.values()) j.score = null;
+      revealedRef.current = false;
       statusRef.current = "playing";
       titleRef.current = title ?? null;
+      singerRef.current = singer?.trim() || null;
       videoIdRef.current = videoId;
       broadcast();
 
@@ -311,7 +368,7 @@ export default function HostPage() {
         },
       });
     },
-    [broadcast],
+    [broadcast, roundResult],
   );
 
   // --- Playlist: songs waiting their turn; the host starts each one with a click ---
@@ -319,9 +376,9 @@ export default function HostPage() {
   const playlistKeyRef = useRef(0);
   const nextSong = playlist.at(0);
 
-  const addToPlaylist = useCallback((id: string, title?: string) => {
+  const addToPlaylist = useCallback((id: string, title?: string, singer?: string) => {
     const key = ++playlistKeyRef.current;
-    setPlaylist((list) => [...list, { key, id, title }]);
+    setPlaylist((list) => [...list, { key, id, title, singer }]);
     // Pasted links come without a title; look it up so the list is readable.
     if (!title) {
       void fetchVideoTitle(id).then((found) => {
@@ -331,6 +388,9 @@ export default function HostPage() {
   }, []);
 
   const removeFromPlaylist = (key: number) => setPlaylist((list) => list.filter((s) => s.key !== key));
+
+  const setPlaylistSinger = (key: number, singer: string) =>
+    setPlaylist((list) => list.map((s) => (s.key === key ? { ...s, singer } : s)));
 
   const moveInPlaylist = (key: number, to: number) =>
     setPlaylist((list) => {
@@ -344,7 +404,7 @@ export default function HostPage() {
   const playNext = () => {
     if (!nextSong) return;
     setPlaylist((list) => list.filter((s) => s.key !== nextSong.key));
-    void selectVideo(nextSong.id, nextSong.title);
+    void selectVideo(nextSong.id, nextSong.title, nextSong.singer);
   };
 
   // --- Fullscreen: the whole stage (video + X bar) goes fullscreen ---
@@ -399,13 +459,30 @@ export default function HostPage() {
     broadcast();
   };
 
+  const revealScore = () => {
+    revealedRef.current = true;
+    broadcast();
+  };
+
+  // --- Leaderboard: what each singer has earned so far, shown over the stage ---
+  const [boardOpen, setBoardOpen] = useState(false);
+
   const judges = [...judgesRef.current.values()];
   const onlineJudges = judges.filter((j) => j.conn);
-  const { judgeCount, xCount, scoreCount, average } = counts();
+  const { judgeCount, xCount, scoreCount, total } = counts();
   const needed = judgeCount > 0 ? Math.ceil(judgeCount * LOSE_THRESHOLD) : 0;
   const mode = modeRef.current;
   const status = statusRef.current;
+  const revealed = revealedRef.current;
+  // Where the total sits on the red-to-green scale: the average over all the judges,
+  // with a judge who gave no score counting as 0.
+  const totalLevel = judgeCount > 0 ? total / judgeCount : 0;
   const hasVoted = (j: Judge) => status !== "idle" && j.votedRound === roundRef.current;
+  const nowPlaying = songLabel(singerRef.current, titleRef.current);
+  const upNext = nextSong ? songLabel(nextSong.singer, nextSong.title) : "";
+  // The song on screen counts as soon as it is over, but score mode holds it back until the reveal.
+  const liveResult = mode === "score" && !revealed ? null : roundResult();
+  const results = liveResult ? [...resultsRef.current, liveResult] : resultsRef.current;
 
   return (
     <main className="host">
@@ -413,9 +490,7 @@ export default function HostPage() {
         <h1 className="logo">
           KARAOKE <BigX state="on" className="logo-x" />
         </h1>
-        {titleRef.current && status !== "idle" && (
-          <p className="now-playing">♪ {titleRef.current}</p>
-        )}
+        {nowPlaying && status !== "idle" && <p className="now-playing">♪ {nowPlaying}</p>}
         {!soundOn && (
           <button type="button" className="sound-hint pulse">
             Click anywhere to turn sound on
@@ -485,23 +560,40 @@ export default function HostPage() {
                   <button type="button" className="btn" onClick={nextSong ? playNext : pickAnother}>
                     {nextSong ? "NEXT SONG" : "PICK ANOTHER SONG"}
                   </button>
-                  {nextSong?.title && <p className="overlay-next">Up next: {nextSong.title}</p>}
+                  {upNext && <p className="overlay-next">Up next: {upNext}</p>}
                 </div>
               )}
               {status === "survived" && mode === "score" && (
-                <div className="overlay overlay-score" style={scoreStyle(average)}>
+                <div className="overlay overlay-score" style={revealed ? scoreStyle(totalLevel) : undefined}>
                   <p className="overlay-label">Final score</p>
-                  <h2>{average ?? "?"}</h2>
+                  {/* The key makes the number pop in when it is revealed. */}
+                  <h2 key={String(revealed)}>{revealed ? total : "?"}</h2>
                   <span className="score-scale score-meter" />
-                  <p>
-                    {scoreCount > 0
-                      ? `${scoreCount} of ${judgeCount} judges scored`
-                      : "Waiting for the judges to score…"}
-                  </p>
-                  <button type="button" className="btn btn-gold" onClick={nextSong ? playNext : pickAnother}>
-                    NEXT SONG
-                  </button>
-                  {nextSong?.title && <p className="overlay-next">Up next: {nextSong.title}</p>}
+                  {revealed ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-gold"
+                        // The second click of a double-click on "Show final score" lands here,
+                        // and must not skip the score it just revealed.
+                        onClick={(e) => e.detail < 2 && (nextSong ? playNext : pickAnother)()}
+                      >
+                        NEXT SONG
+                      </button>
+                      {upNext && <p className="overlay-next">Up next: {upNext}</p>}
+                    </>
+                  ) : (
+                    <>
+                      <p>
+                        {scoreCount > 0
+                          ? `${scoreCount} of ${judgeCount} judges scored`
+                          : "Waiting for the judges to score…"}
+                      </p>
+                      <button type="button" className="btn btn-gold" onClick={revealScore}>
+                        SHOW FINAL SCORE
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
               {status === "survived" && mode === "x" && (
@@ -511,20 +603,20 @@ export default function HostPage() {
                   <button type="button" className="btn btn-gold" onClick={nextSong ? playNext : pickAnother}>
                     NEXT SONG
                   </button>
-                  {nextSong?.title && <p className="overlay-next">Up next: {nextSong.title}</p>}
+                  {upNext && <p className="overlay-next">Up next: {upNext}</p>}
                 </div>
               )}
+              {boardOpen && <Leaderboard results={results} onClose={() => setBoardOpen(false)} />}
             </div>
 
             {isFull && (
               <div className="hud">
-                <span className="hud-title">{titleRef.current ? `♪ ${titleRef.current}` : ""}</span>
+                <span className="hud-title">{nowPlaying ? `♪ ${nowPlaying}` : ""}</span>
                 {judgeCount > 0 && mode === "x" && (
                   <span className="hud-count">
                     {xCount}/{judgeCount} X · {needed} TO LOSE
                   </span>
                 )}
-                {judgeCount > 0 && mode === "score" && <ScoreTotal average={average} className="hud-count" />}
               </div>
             )}
 
@@ -548,25 +640,36 @@ export default function HostPage() {
               <FullscreenIcon exit={isFull} />
             </button>
 
+            <button
+              type="button"
+              className="fs-btn board-btn"
+              onClick={() => setBoardOpen(!boardOpen)}
+              aria-label="Leaderboard"
+              aria-pressed={boardOpen}
+              title="Leaderboard"
+            >
+              <PodiumIcon />
+            </button>
+
             <div
               className="x-bar"
               aria-label={
                 mode === "x"
                   ? `${xCount} of ${judgeCount} judges pressed X`
-                  : `${scoreCount} of ${judgeCount} judges scored, average ${average ?? "not set"}`
+                  : `${scoreCount} of ${judgeCount} judges scored`
               }
             >
               {onlineJudges.length === 0 ? (
                 <span className="x-bar-empty">Waiting for judges to scan the QR…</span>
               ) : (
                 onlineJudges.map((j) => {
-                  const lit = mode === "x" && hasVoted(j);
+                  const lit = mode === "x" ? hasVoted(j) : j.score !== null;
                   return (
                     <div
                       key={`${j.id}-${lit}`}
                       className={`x-slot ${lit ? "on" : ""} ${arrival?.id === j.id ? "fresh" : ""}`}
                     >
-                      {mode === "x" ? <BigX state={lit ? "on" : "off"} /> : <ScoreLight score={j.score} />}
+                      {mode === "x" ? <BigX state={lit ? "on" : "off"} /> : <ScoreLight scored={lit} />}
                       <span className="x-name">{j.name}</span>
                     </div>
                   );
@@ -609,7 +712,12 @@ export default function HostPage() {
             <h2>Playlist · {playlist.length}</h2>
             {nextSong ? (
               <>
-                <Playlist songs={playlist} onMove={moveInPlaylist} onRemove={removeFromPlaylist} />
+                <Playlist
+                  songs={playlist}
+                  onMove={moveInPlaylist}
+                  onRemove={removeFromPlaylist}
+                  onSinger={setPlaylistSinger}
+                />
                 <button type="button" className="btn" onClick={playNext}>
                   {status === "playing" ? "Skip to next" : "Play next song"}
                 </button>
@@ -627,12 +735,9 @@ export default function HostPage() {
               </p>
             )}
             {judgeCount > 0 && mode === "score" && (
-              <>
-                <ScoreTotal average={average} />
-                <p className="muted">
-                  {scoreCount}/{judgeCount} judges scored
-                </p>
-              </>
+              <p className="muted">
+                {scoreCount}/{judgeCount} judges scored
+              </p>
             )}
             {judges.length === 0 && <p className="muted">No judges yet.</p>}
             <ul className="judge-list">
@@ -644,9 +749,7 @@ export default function HostPage() {
                   ) : mode === "x" ? (
                     <BigX state={hasVoted(j) ? "on" : "dim"} className="judge-list-x" />
                   ) : (
-                    <strong className="judge-list-score" style={scoreStyle(j.score)}>
-                      {j.score ?? "–"}
-                    </strong>
+                    <ScoreLight scored={j.score !== null} className="judge-list-score" />
                   )}
                 </li>
               ))}
@@ -669,23 +772,84 @@ function FullscreenIcon({ exit }: { exit: boolean }) {
   );
 }
 
-// A judge's light on the desk in score mode: their score in its color, or a dash until they give one.
-function ScoreLight({ score }: { score: number | null }) {
+function PodiumIcon() {
   return (
-    <svg className="score-light" viewBox="0 0 100 100" style={scoreStyle(score)} aria-hidden="true">
-      <text x="50" y="50" dy="0.36em" textAnchor="middle">
-        {score ?? "–"}
-      </text>
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        d="M3 20V10h6v10M9 20V5h6v15M15 20v-7h6v7M2 20h20"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
 
-// The judges' average: the red-to-green bar lit up to it, and the number.
-function ScoreTotal({ average, className = "" }: { average: number | null; className?: string }) {
+// A judge's light in score mode: a dash until they score, then a lit check mark.
+// The score itself is never shown; only the total of all the judges is, at the end.
+function ScoreLight({ scored, className = "" }: { scored: boolean; className?: string }) {
   return (
-    <div className={`score-total ${className}`} style={scoreStyle(average)}>
-      <span className="score-scale score-meter" />
-      <strong>{average ?? "–"}</strong>
+    <svg
+      className={`score-light ${scored ? "score-light-on" : ""} ${className}`}
+      viewBox="0 0 100 100"
+      role="img"
+      aria-label={scored ? "Scored" : "No score yet"}
+    >
+      <path
+        d={scored ? "M24 53 42 71 77 31" : "M32 50H68"}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="12"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+// The singers ranked by what their songs earned. The score column and the X column each show
+// only if there is something to put in them, so a night played in one mode has one column.
+function Leaderboard({ results, onClose }: { results: Result[]; onClose: () => void }) {
+  const standings = rankSingers(results);
+  const showScore = standings.some((s) => s.score !== null);
+  const showXs = !showScore || standings.some((s) => s.xs > 0);
+
+  return (
+    <div className="overlay overlay-board">
+      <h2>LEADERBOARD</h2>
+      {standings.length === 0 ? (
+        <p>No results yet. A song counts once it ends, if it has a singer's name.</p>
+      ) : (
+        <div className="board-scroll">
+          <table className="board">
+            <thead>
+              <tr>
+                <th className="board-num">#</th>
+                <th>Singer</th>
+                <th className="board-num">Songs</th>
+                {showScore && <th className="board-num">Score</th>}
+                {showXs && <th className="board-num">X</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {standings.map((s, i) => (
+                <tr key={s.name}>
+                  <td className="board-num">{i + 1}</td>
+                  <td className="board-name">{s.name}</td>
+                  <td className="board-num">{s.songs}</td>
+                  {showScore && <td className="board-num">{s.score ?? "–"}</td>}
+                  {showXs && <td className="board-num">{s.xs}</td>}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <button type="button" className="btn btn-ghost" onClick={onClose}>
+        CLOSE
+      </button>
     </div>
   );
 }
@@ -721,10 +885,12 @@ function Playlist({
   songs,
   onMove,
   onRemove,
+  onSinger,
 }: {
   songs: PlaylistSong[];
   onMove: (key: number, to: number) => void;
   onRemove: (key: number) => void;
+  onSinger: (key: number, singer: string) => void;
 }) {
   const listRef = useRef<HTMLOListElement>(null);
   const pressRef = useRef<SongPress | null>(null);
@@ -738,7 +904,8 @@ function Playlist({
 
   const onPointerDown = (e: React.PointerEvent<HTMLLIElement>, key: number, index: number) => {
     const target = e.target as Element;
-    if (pressRef.current || e.button !== 0 || target.closest(".playlist-remove")) return;
+    // A press on the singer's name is for typing in it, not for dragging the song.
+    if (pressRef.current || e.button !== 0 || target.closest(".playlist-remove, .playlist-singer")) return;
     // A finger on a song scrolls the page, so touch drags start from the grip only.
     if (e.pointerType !== "mouse" && !target.closest(".playlist-grip")) return;
     pressRef.current = { pointerId: e.pointerId, key, from: index, to: index, startY: e.pageY, gap: 0 };
@@ -827,7 +994,17 @@ function Playlist({
               </button>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={thumbnailUrl(song.id)} alt="" draggable={false} />
-              <span className="playlist-title">{song.title ?? "YouTube video"}</span>
+              <span className="playlist-text">
+                <span className="playlist-title">{song.title ?? "YouTube video"}</span>
+                <input
+                  className="playlist-singer"
+                  value={song.singer ?? ""}
+                  maxLength={SINGER_NAME_MAX}
+                  onChange={(e) => onSinger(song.key, e.target.value)}
+                  placeholder="Add singer"
+                  aria-label={`Who sings ${song.title ?? "this song"}`}
+                />
+              </span>
               <button
                 type="button"
                 className="playlist-remove"
@@ -875,12 +1052,14 @@ function SongPicker({
   addedIds,
   inputRef,
 }: {
-  onSelect: (id: string, title?: string) => void;
-  onAdd: (id: string, title?: string) => void;
+  onSelect: (id: string, title?: string, singer?: string) => void;
+  onAdd: (id: string, title?: string, singer?: string) => void;
   addedIds: Set<string>;
   inputRef: React.RefObject<HTMLInputElement | null>;
 }) {
   const [query, setQuery] = useState("");
+  // Who sings the next song picked here. It goes with one song, then the box empties for the next singer.
+  const [singer, setSinger] = useState("");
   const [results, setResults] = useState<VideoResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -888,6 +1067,7 @@ function SongPicker({
 
   const clear = () => {
     setQuery("");
+    setSinger("");
     setResults([]);
     setMessage(null);
   };
@@ -899,7 +1079,7 @@ function SongPicker({
 
     // A pasted link or video id plays immediately.
     if (pastedId) {
-      onSelect(pastedId);
+      onSelect(pastedId, undefined, singer);
       clear();
       return;
     }
@@ -934,12 +1114,20 @@ function SongPicker({
           placeholder="Search a song or paste a YouTube link"
           aria-label="Search a song or paste a YouTube link"
         />
+        <input
+          className="field picker-singer"
+          value={singer}
+          maxLength={SINGER_NAME_MAX}
+          onChange={(e) => setSinger(e.target.value)}
+          placeholder="Singer (optional)"
+          aria-label="Who sings it (optional)"
+        />
         {pastedId && (
           <button
             type="button"
             className="btn btn-ghost"
             onClick={() => {
-              onAdd(pastedId);
+              onAdd(pastedId, undefined, singer);
               clear();
             }}
           >
@@ -959,9 +1147,10 @@ function SongPicker({
                 type="button"
                 className="result-play"
                 onClick={() => {
-                  onSelect(r.id, r.title);
+                  onSelect(r.id, r.title, singer);
                   setResults([]);
                   setQuery("");
+                  setSinger("");
                 }}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -974,7 +1163,10 @@ function SongPicker({
                 type="button"
                 className="btn btn-ghost result-add"
                 disabled={addedIds.has(r.id)}
-                onClick={() => onAdd(r.id, r.title)}
+                onClick={() => {
+                  onAdd(r.id, r.title, singer);
+                  setSinger("");
+                }}
                 aria-label={`Add ${r.title} to playlist`}
               >
                 {addedIds.has(r.id) ? "✓ In playlist" : "+ Playlist"}

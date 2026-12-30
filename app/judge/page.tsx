@@ -256,7 +256,7 @@ function JudgeControls({ room, name }: { room: string; name: string }) {
           {scoring ? (
             <>
               {state.scoreCount}/{state.judgeCount} judges scored
-              {state.average !== null && ` · average ${state.average}`}
+              {state.total !== null && ` · total ${state.total}`}
             </>
           ) : (
             <>

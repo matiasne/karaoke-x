@@ -17,7 +17,7 @@ export type HostMessage = {
   judgeCount: number;
   score: number | null; // this judge's score this round, if they gave one
   scoreCount: number; // judges who gave a score this round
-  average: number | null; // the average of those scores
+  total: number | null; // the sum of those scores; null until the host reveals it
 };
 
 export type JudgeMessage =

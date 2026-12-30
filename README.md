@@ -7,7 +7,13 @@ Karaoke with live judges. The host picks a YouTube karaoke video and judges join
 The **Mode** switch at the top of the host screen picks how the judges judge. It can be changed at any time, even in the middle of a song.
 
 - **X** is the game described above.
-- **Score** gives each judge a bar that runs from red to green in place of the X button. Sliding along it sets a score from 0 to 100. Each judge's score shows on the desk in its color, next to the average of all of them. Nobody is eliminated: the song plays to the end, and then the screen shows the average as the final score. Judges can still set or change their score after the song ends, until the next one starts.
+- **Score** gives each judge a bar that runs from red to green in place of the X button. Sliding along it sets a score from 0 to 100. The scores stay secret while the song plays: the desk only shows a check mark for each judge who has scored. Nobody is eliminated. The song plays to the end, and then the host clicks **Show final score** to reveal one number, the sum of all the judges' scores. Judges can still set or change their score after the song ends, until the next one starts.
+
+## Singers and leaderboard
+
+When you add a song, you can type who will sing it in the **Singer** box next to the search box. The name is optional. For a song already in the playlist, type the name under its title.
+
+The podium button on the judges' desk opens the leaderboard. It adds up each singer's songs and shows their total score, their X's, or both if the night used both modes. A song counts once it ends, and only if it has a singer's name. Songs skipped in the middle don't count. In Score mode a song joins the table after its final score is revealed. The leaderboard lives in the host page, so reloading the page clears it.
 
 ## Playlist
 
@@ -15,7 +21,7 @@ Line up songs ahead of time with **+ Playlist**. The button is on every search r
 
 ## Fullscreen
 
-Click the fullscreen button on the judges' desk (or press **F**) to fill the screen with the video. The judges' X's (or their scores) stay pinned on top of the video at the bottom. Press **F** or **Esc** to leave.
+Click the fullscreen button on the judges' desk (or press **F**) to fill the screen with the video. The judges' X's (or their check marks) stay pinned on top of the video at the bottom. Press **F** or **Esc** to leave.
 
 ## How it works (no database)
 
@@ -28,7 +34,7 @@ Click the fullscreen button on the judges' desk (or press **F**) to fill the scr
 
 | Route | Who | What |
 |---|---|---|
-| `/` | Host (TV / laptop) | Song picker, YouTube player, QR code, judge X's or scores |
+| `/` | Host (TV / laptop) | Song picker, YouTube player, QR code, judge X's or the final score, leaderboard |
 | `/judge?room=CODE` | Judges (phones) | Big X button, or the score bar |
 | `/api/search` | — | Optional YouTube search proxy |
 

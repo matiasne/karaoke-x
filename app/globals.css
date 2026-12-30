@@ -322,7 +322,7 @@ a:focus-visible {
   transition: clip-path 0.3s ease-out;
 }
 
-/* The slim bar that shows the judges' average on the host screen */
+/* The slim bar under the final score on the host screen */
 .score-meter {
   display: block;
   height: 14px;
@@ -330,27 +330,6 @@ a:focus-visible {
   box-shadow:
     0 0 0 2px rgba(255, 255, 255, 0.3),
     0 3px 0 2px var(--ink);
-}
-
-/* The average as a number, next to its bar */
-.score-total {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.score-total .score-meter {
-  flex: 1;
-}
-
-.score-total strong {
-  min-width: 1.5em;
-  font-family: var(--font-display-stack);
-  font-weight: 400;
-  font-size: 1.9rem;
-  line-height: 1;
-  text-align: right;
-  color: var(--score-color, var(--muted));
 }
 
 /* Small rounded labels */
@@ -819,7 +798,8 @@ a:focus-visible {
     beat 1.4s ease-in-out 0.5s infinite;
 }
 
-/* Score mode's verdict: the judges' average, with the screen lit in its color on the scale. */
+/* Score mode's verdict: the judges' total, with the screen lit in its color on the scale.
+   Until the host reveals it there is no score here, and the screen stays unlit. */
 .overlay-score {
   --rays: color-mix(in srgb, var(--score-color, #fff) 20%, transparent);
   background: radial-gradient(
@@ -854,6 +834,81 @@ a:focus-visible {
   max-width: 90%;
   font-size: 0.8em;
   color: rgba(255, 255, 255, 0.75);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The leaderboard covers the stage, round verdict included, until it is closed. */
+.overlay-board {
+  --rays: rgba(255, 207, 92, 0.12);
+  z-index: 4;
+  background: radial-gradient(circle at 50% 42%, #3a2a00, #050508 72%);
+}
+
+.overlay-board h2 {
+  font-size: clamp(1.6rem, 4.5vw, 3.6rem);
+  color: var(--gold);
+  text-shadow:
+    0 0.06em 0 var(--gold-lo),
+    0 0 40px rgba(255, 207, 92, 0.7);
+}
+
+/* Closing it is not the next step of the game, so this button keeps still. */
+.overlay-board .btn {
+  animation: none;
+}
+
+/* With more singers than fit on the stage, the table scrolls. */
+.board-scroll {
+  width: min(92%, 680px);
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.board {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.board th {
+  padding: 0 0.7em 0.4em;
+  font-size: 0.62em;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.board td {
+  padding: 0.3em 0.7em;
+  border-top: 2px solid rgba(255, 255, 255, 0.12);
+  font-weight: 600;
+}
+
+/* The leader's row is gold. */
+.board tbody tr:first-child td {
+  color: var(--gold);
+}
+
+/* Place, songs, score and X's: columns as narrow as their numbers. */
+.board .board-num {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.board td.board-num {
+  font-family: var(--font-display-stack);
+  font-weight: 400;
+  font-size: 1.2em;
+  line-height: 1;
+}
+
+/* The name takes the rest of the row, and is cut short if it does not fit. */
+.board-name {
+  max-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -920,25 +975,17 @@ a:focus-visible {
   transition: box-shadow 0.2s, background 0.2s, border-color 0.2s;
 }
 
-/* In score mode the housing holds the judge's score, lit in its color on the scale. */
+/* In score mode the housing holds a dash, then a gold check mark once the judge has scored.
+   Gold is not on the score scale, so the light says nothing about the score itself. */
 .score-light {
   display: block;
   width: 100%;
   height: auto;
+  color: #5a5866;
 }
 
-.x-slot .score-light {
-  border-color: var(--score-color, rgba(255, 255, 255, 0.16));
-  box-shadow:
-    inset 0 2px 10px rgba(0, 0, 0, 0.8),
-    0 0 22px -4px var(--score-color, transparent);
-}
-
-/* Sized in the units of the SVG's viewBox, so the number grows with the housing. */
-.score-light text {
-  font-family: var(--font-display-stack);
-  font-size: 60px;
-  fill: var(--score-color, #5a5866);
+.score-light-on {
+  color: var(--gold);
 }
 
 .x-slot.on .big-x {
@@ -948,6 +995,14 @@ a:focus-visible {
     inset 0 0 22px rgba(255, 26, 46, 0.8),
     0 0 22px var(--red),
     0 0 60px var(--red-glow);
+  animation: slam 0.35s cubic-bezier(0.2, 1.5, 0.4, 1);
+}
+
+.x-slot.on .score-light {
+  border-color: var(--gold);
+  box-shadow:
+    inset 0 2px 10px rgba(0, 0, 0, 0.8),
+    0 0 22px -4px var(--gold);
   animation: slam 0.35s cubic-bezier(0.2, 1.5, 0.4, 1);
 }
 
@@ -1000,6 +1055,17 @@ a:focus-visible {
   height: 100%;
 }
 
+/* The leaderboard button is a twin of the fullscreen one, at the other end of the desk. */
+.board-btn {
+  right: auto;
+  left: 14px;
+}
+
+.board-btn[aria-pressed="true"] {
+  opacity: 1;
+  border-color: var(--gold);
+}
+
 .hud {
   position: absolute;
   top: 0;
@@ -1010,7 +1076,8 @@ a:focus-visible {
   justify-content: space-between;
   align-items: center;
   gap: 16px;
-  padding: 18px 76px 34px 24px;
+  /* The right side stays clear of the fullscreen and leaderboard buttons. */
+  padding: 18px 130px 34px 24px;
   pointer-events: none;
   background: linear-gradient(rgba(0, 0, 0, 0.8), transparent);
 }
@@ -1032,22 +1099,6 @@ a:focus-visible {
   font-size: clamp(0.75rem, 1vw, 1rem);
   font-weight: 700;
   letter-spacing: 0.1em;
-}
-
-/* In score mode it holds the average and its bar instead. */
-.hud-count.score-total {
-  gap: clamp(10px, 1.2vw, 18px);
-  padding-left: 18px;
-  border-color: var(--score-color, rgba(255, 255, 255, 0.3));
-}
-
-.hud-count .score-meter {
-  flex: none;
-  width: clamp(100px, 16vw, 280px);
-}
-
-.hud-count strong {
-  font-size: clamp(1.4rem, 2.2vw, 2.4rem);
 }
 
 /* ----- New judge announcement: a TV-style name strap over the stage ----- */
@@ -1124,7 +1175,7 @@ a:focus-visible {
 }
 
 .x-slot.fresh:not(.on) .big-x,
-.x-slot.fresh .score-light {
+.x-slot.fresh:not(.on) .score-light {
   border-color: #fff;
   box-shadow:
     inset 0 2px 10px rgba(0, 0, 0, 0.8),
@@ -1163,6 +1214,12 @@ a:focus-visible {
 .screen.is-full .fs-btn {
   top: 14px;
   bottom: auto;
+}
+
+/* The top left corner is the song title's, so the two buttons sit side by side. */
+.screen.is-full .board-btn {
+  left: auto;
+  right: 68px;
 }
 
 .screen.is-full .video-box {
@@ -1220,6 +1277,11 @@ a:focus-visible {
 /* On narrow screens the buttons wrap below instead of squeezing the input. */
 .picker-form .field {
   flex-basis: 220px;
+}
+
+/* The singer's name is short, so its box gives the room to the song. */
+.picker-form .picker-singer {
+  flex: 0 1 190px;
 }
 
 .picker .muted {
@@ -1581,15 +1643,48 @@ a:focus-visible {
   border-radius: 6px;
 }
 
-.playlist-title {
+/* The title, with the singer's name under it */
+.playlist-text {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.playlist-title {
   font-size: 0.86rem;
   font-weight: 600;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* A slim slot to type the singer's name in. The row is for dragging, so it brings back the text cursor. */
+.playlist-singer {
+  width: 100%;
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 7px;
+  outline: none;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--gold);
+  background: rgba(255, 255, 255, 0.05);
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+  transition: border-color 0.15s;
+}
+
+.playlist-singer::placeholder {
+  font-weight: 500;
+  color: #6f7080;
+}
+
+.playlist-singer:focus {
+  border-color: var(--gold);
 }
 
 .playlist-remove {
@@ -1699,14 +1794,14 @@ a:focus-visible {
   filter: drop-shadow(0 0 6px var(--red));
 }
 
-/* Score mode: the judge's score takes the place of the X. */
+/* Score mode: a check mark takes the place of the X once the judge has scored. */
 .judge-list-score {
   flex-shrink: 0;
-  font-family: var(--font-display-stack);
-  font-weight: 400;
-  font-size: 1.15rem;
-  line-height: 1;
-  color: var(--score-color, var(--muted));
+  width: 22px;
+}
+
+.judge-list-score.score-light-on {
+  filter: drop-shadow(0 0 6px var(--gold));
 }
 
 /* ---------- Judge (phone) ---------- */
