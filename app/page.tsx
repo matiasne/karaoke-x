@@ -398,6 +398,13 @@ export default function HostPage() {
         checkLose();
         broadcast();
       });
+
+      // A phone that goes away without a word, like one whose tab is closed, is never reported
+      // closed by PeerJS in Chrome. The connection under it does say that it failed.
+      const link = conn.peerConnection;
+      link.addEventListener("connectionstatechange", () => {
+        if (link.connectionState === "failed") conn.close();
+      });
     };
 
     // destroy() disconnects the peer first, and the "disconnected" handler below would reconnect it.

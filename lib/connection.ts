@@ -81,6 +81,13 @@ export function useScreenConnection<In, Out>(room: string, onOpen: () => void, o
         if (connRef.current !== conn || err.type !== "negotiation-failed") return;
         retry(conn.open ? "reconnecting" : "unreachable");
       });
+      // A screen that goes away without a word, like one whose tab is closed, is never reported
+      // closed by PeerJS in Chrome. The connection under it does say that it failed.
+      const link = conn.peerConnection;
+      link.addEventListener("connectionstatechange", () => {
+        if (connRef.current !== conn || link.connectionState !== "failed") return;
+        retry(conn.open ? "reconnecting" : "unreachable");
+      });
     };
 
     const openPeer = async () => {
