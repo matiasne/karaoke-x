@@ -45,6 +45,18 @@ export async function fetchVideoTitle(id: string): Promise<string | null> {
   }
 }
 
+// Asks /api/search for songs. It comes back with the songs found, or with a message to show in their place.
+export async function searchVideos(text: string): Promise<{ results: VideoResult[]; message: string | null }> {
+  try {
+    const res = await fetch(`/api/search?q=${encodeURIComponent(text)}`);
+    const data = (await res.json()) as { results?: VideoResult[]; error?: string };
+    if (!res.ok) return { results: [], message: data.error ?? "Search failed." };
+    return { results: data.results ?? [], message: data.results?.length ? null : "No results." };
+  } catch {
+    return { results: [], message: "Search failed." };
+  }
+}
+
 // Minimal typings for the YouTube IFrame Player API.
 export type YTPlayer = {
   loadVideoById(id: string): void;

@@ -337,7 +337,8 @@ a:focus-visible {
 .sound-hint,
 .hud-count,
 .judge-name,
-.judge-count {
+.judge-count,
+.remote-tag {
   border: 2px solid rgba(255, 255, 255, 0.22);
   border-radius: 999px;
   background: rgba(8, 8, 12, 0.8);
@@ -1283,8 +1284,18 @@ a:focus-visible {
   bottom: 0;
   z-index: 5;
   min-height: 0;
-  gap: clamp(18px, 3vw, 52px);
-  padding: 70px 24px 22px;
+  /* The desk lies over the video, so a full room must not make it taller. The lights are full
+     size while they fit. In a bigger room they shrink until a row holds --per-row of them, and
+     until --rows rows of lights and names fit in about a fifth of the screen's height.
+     Both numbers come from deskStyle in page.tsx. */
+  --slot: min(
+    clamp(84px, 9vw, 150px),
+    (100vw - 48px) / var(--per-row) / 1.34,
+    (21vh - 22px * var(--rows)) / (4 * var(--rows) - 1) * 3
+  );
+  gap: calc(var(--slot) / 3);
+  /* The sides leave room for --per-row lights and no more, so the rows come out even. */
+  padding: 70px max(24px, (100vw - var(--slot) * 1.34 * var(--per-row)) / 2) 22px;
   border-radius: 0;
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.88) 60%);
   box-shadow: none;
@@ -1293,11 +1304,13 @@ a:focus-visible {
 }
 
 .screen.is-full .x-slot {
-  width: clamp(84px, 9vw, 150px);
+  width: var(--slot);
 }
 
 .screen.is-full .x-name {
-  font-size: clamp(0.8rem, 1.2vw, 1.25rem);
+  /* A name may run a little into the gap beside its light, so a small light shows more of it. */
+  max-width: calc(var(--slot) * 1.2);
+  font-size: clamp(0.6rem, calc(var(--slot) * 0.133), 1.25rem);
 }
 
 .screen.is-full .overlay {
@@ -1555,7 +1568,8 @@ a:focus-visible {
   gap: 34px;
 }
 
-.sidebar .panel {
+.sidebar .panel,
+.remote .panel {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1564,6 +1578,7 @@ a:focus-visible {
 
 /* Title plate, tilted and half out of the frame like a game menu tab */
 .sidebar .panel > h2,
+.remote .panel > h2,
 .results-tray > h2 {
   position: absolute;
   top: -15px;
@@ -2151,6 +2166,175 @@ a:focus-visible {
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+
+/* ---------- Host's remote (phone) ---------- */
+
+/* One column of the host screen's panels, sized for a thumb. */
+.remote {
+  max-width: 520px;
+  margin: 0 auto;
+  padding: 22px 16px 48px;
+}
+
+.remote-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 34px;
+}
+
+.remote-tag {
+  flex-shrink: 0;
+  padding: 7px 16px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #d5d6e0;
+}
+
+/* Why the controls are switched off */
+.remote-status {
+  margin: -10px 0 34px;
+  font-weight: 700;
+  text-align: center;
+  color: var(--red-hi);
+}
+
+.remote-controls {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  transition: opacity 0.2s;
+}
+
+.remote-controls:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+/* The gap leaves room for the title plates, as in the host screen's sidebar. */
+.remote .panel + .panel {
+  margin-top: 34px;
+}
+
+.remote-song {
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--gold);
+  overflow-wrap: anywhere;
+}
+
+/* The final score, in its color on the red-to-green scale */
+.remote-total {
+  font-family: var(--font-display-stack);
+  font-size: 4.4rem;
+  line-height: 1;
+  text-align: center;
+  color: var(--score-color);
+  text-shadow:
+    0 0.05em 0 var(--ink),
+    0 0 0.35em var(--score-color);
+}
+
+.remote-warning {
+  padding: 8px 12px;
+  border: 2px solid rgba(255, 207, 92, 0.55);
+  border-radius: 12px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--gold);
+  background: rgba(255, 207, 92, 0.08);
+}
+
+/* The switches of the host screen, one to a row, each with its name on the left. */
+.remote-switches {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.remote-switches .mode-switch {
+  margin-left: 0;
+}
+
+.remote-switches .mode-switch span {
+  margin-right: auto;
+}
+
+.remote-switches .mode-switch button {
+  min-width: 76px;
+  padding: 9px 16px 8px;
+}
+
+/* The song takes the first row; the singer and the button share the second. The extra space
+   at the bottom is for the button's base. */
+.remote-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 5px;
+}
+
+.remote-add .remote-query {
+  flex-basis: 100%;
+}
+
+/* Search results, one to a row like the songs of the playlist */
+.remote-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.remote-results li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 6px;
+  border: 2px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  background: var(--slot);
+  box-shadow: 0 3px 0 var(--ink);
+}
+
+.remote-results img {
+  flex-shrink: 0;
+  width: 64px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
+.remote-results .result-channel {
+  padding: 0;
+}
+
+.remote-results .btn {
+  padding: 8px 12px;
+  font-size: 0.8rem;
+}
+
+/* Bigger targets than on the host screen, where a mouse does the work. */
+.remote .playlist-grip {
+  width: 40px;
+}
+
+.remote .playlist-remove {
+  width: 40px;
+  height: 40px;
+}
+
+.remote .playlist-singer {
+  padding: 6px 10px;
+  font-size: 0.9rem;
 }
 
 /* ---------- Animations ---------- */

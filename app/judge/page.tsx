@@ -1,20 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { DataConnection, Peer } from "peerjs";
-import { fetchIceConfig } from "@/lib/ice";
-import { PEER_PREFIX, type HostMessage, type JudgeMessage } from "@/lib/protocol";
+import { useScreenConnection } from "@/lib/connection";
+import type { HostMessage, JudgeMessage } from "@/lib/protocol";
 import { clampScore, MAX_SCORE, scoreStyle } from "@/lib/score";
 import { playBuzzer, unlockAudio } from "@/lib/buzzer";
 import { BigX } from "@/components/BigX";
-
-type ConnState = "connecting" | "connected" | "reconnecting" | "not-found" | "unreachable" | "unsupported";
-
-// A try that has not connected after this long is given up, and the next one starts.
-const CONNECT_TIMEOUT_MS = 15000;
-
-// The pause between two tries.
-const RETRY_MS = 2000;
 
 // A score and the round it was given in.
 type RoundScore = { round: number; value: number };
@@ -101,7 +92,6 @@ export default function JudgePage() {
 }
 
 function JudgeControls({ room, name }: { room: string; name: string }) {
-  const [connState, setConnState] = useState<ConnState>("connecting");
   const [state, setState] = useState<HostMessage | null>(null);
   const [voted, setVoted] = useState(false);
   // The score this judge set, kept here so the bar follows the finger without waiting for the host.
@@ -109,113 +99,22 @@ function JudgeControls({ room, name }: { room: string; name: string }) {
   const [myScore, setMyScore] = useState<RoundScore | null>(null);
   const myScoreRef = useRef<RoundScore | null>(null);
   const sendTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const connRef = useRef<DataConnection | null>(null);
+  // The host knows this judge by one id, however many times the phone connects again.
+  const [judgeId] = useState(getJudgeId);
 
-  useEffect(() => {
-    let peer: Peer | null = null;
-    // Either the deadline of the try in progress or the pause before the next one.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let cancelled = false;
-    // Counts the tries given up, so a slow one can tell it is no longer wanted.
-    let givenUp = 0;
-    const judgeId = getJudgeId();
-
-    const dropPeer = () => {
-      const old = peer;
-      peer = null;
-      old?.destroy();
-    };
-
-    // Gives up on the try in progress and starts the next one after a pause.
-    const retry = (state: ConnState) => {
-      if (cancelled) return;
-      givenUp++;
-      // A connection that fails before it opens never says so, and stays around until it is closed.
-      const conn = connRef.current;
-      connRef.current = null;
-      conn?.close();
-      // While the room is missing, the same peer keeps asking for it. After anything else the
-      // next try starts clean: the broker may have dropped this peer, or its servers expired.
-      if (state !== "not-found") dropPeer();
-      setConnState(state);
-      clearTimeout(timer);
-      timer = setTimeout(connect, RETRY_MS);
-    };
-
-    // Each step of a try gets this long: reaching the broker, then reaching the screen.
-    const setDeadline = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => retry("unreachable"), CONNECT_TIMEOUT_MS);
-    };
-
-    const dial = () => {
-      if (cancelled || !peer) return;
-      setDeadline();
-      const conn = peer.connect(PEER_PREFIX + room, { reliable: true });
-      connRef.current = conn;
-
-      conn.on("open", () => {
-        if (connRef.current !== conn) return;
-        clearTimeout(timer);
-        setConnState("connected");
-        const hello: JudgeMessage = { type: "hello", judgeId, name };
-        conn.send(hello);
-        // A score set just as the connection dropped may not have arrived, so it goes again.
-        // The host ignores it if that round is over.
-        if (myScoreRef.current) {
-          const score: JudgeMessage = { type: "score", ...myScoreRef.current };
-          conn.send(score);
-        }
-      });
-      conn.on("data", (raw) => {
-        const msg = raw as HostMessage;
-        setState(msg);
-        setVoted(msg.voted);
-      });
-      conn.on("close", () => {
-        if (connRef.current === conn) retry("reconnecting");
-      });
-      // The phone and the screen found no path to each other.
-      conn.on("error", (err) => {
-        if (connRef.current !== conn || err.type !== "negotiation-failed") return;
-        retry(conn.open ? "reconnecting" : "unreachable");
-      });
-    };
-
-    const openPeer = async () => {
-      const mine = givenUp;
-      setDeadline();
-      const [{ Peer }, config] = await Promise.all([import("peerjs"), fetchIceConfig()]);
-      if (cancelled || mine !== givenUp) return;
-      const p = new Peer({ config });
-      peer = p;
-      p.on("open", () => {
-        if (peer === p) dial();
-      });
-      p.on("error", (err) => {
-        // Once connected, the phone talks to the screen directly and no longer needs the broker.
-        if (peer !== p || connRef.current?.open) return;
-        if (err.type === "browser-incompatible") {
-          clearTimeout(timer);
-          setConnState("unsupported");
-        } else retry(err.type === "peer-unavailable" ? "not-found" : "unreachable");
-      });
-    };
-
-    const connect = () => {
-      if (cancelled) return;
-      if (peer?.open) return dial();
-      dropPeer();
-      void openPeer();
-    };
-
-    connect();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      peer?.destroy();
-    };
-  }, [room, name]);
+  const { connState, send } = useScreenConnection<HostMessage, JudgeMessage>(
+    room,
+    () => {
+      send({ type: "hello", judgeId, name });
+      // A score set just as the connection dropped may not have arrived, so it goes again.
+      // The host ignores it if that round is over.
+      if (myScoreRef.current) send({ type: "score", ...myScoreRef.current });
+    },
+    (msg) => {
+      setState(msg);
+      setVoted(msg.voted);
+    },
+  );
 
   // Keep the phone screen awake while judging.
   useEffect(() => {
@@ -242,8 +141,7 @@ function JudgeControls({ room, name }: { room: string; name: string }) {
     if (!canPress || !state) return;
     setVoted(true);
     playBuzzer();
-    const msg: JudgeMessage = { type: "x", round: state.round };
-    connRef.current?.send(msg);
+    send({ type: "x", round: state.round });
   };
 
   // Score mode. Scoring opens with the song and stays open after it ends, until the next one starts.
@@ -261,9 +159,7 @@ function JudgeControls({ room, name }: { room: string; name: string }) {
     // However fast the bar moves, one message goes out per interval, with the latest score.
     sendTimerRef.current ??= setTimeout(() => {
       sendTimerRef.current = undefined;
-      if (!myScoreRef.current) return;
-      const msg: JudgeMessage = { type: "score", ...myScoreRef.current };
-      connRef.current?.send(msg);
+      if (myScoreRef.current) send({ type: "score", ...myScoreRef.current });
     }, SCORE_SEND_MS);
   };
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import type { DataConnection, Peer } from "peerjs";
 import { QRCodeSVG } from "qrcode.react";
 import {
@@ -11,7 +11,19 @@ import {
   type GameStatus,
   type HostMessage,
   type JudgeMessage,
+  type RemoteCommand,
+  type RemoteDenied,
+  type RemoteMessage,
+  type RemoteState,
 } from "@/lib/protocol";
+import {
+  SINGER_NAME_MAX,
+  songLabel,
+  withoutSong,
+  withSinger,
+  withSongAt,
+  type PlaylistSong,
+} from "@/lib/playlist";
 import { clampScore, scoreStyle } from "@/lib/score";
 import { fetchIceConfig } from "@/lib/ice";
 import { isAudioRunning, playBuzzer, playGameOver, playJudgeJoin, unlockAudio } from "@/lib/buzzer";
@@ -19,11 +31,12 @@ import {
   fetchVideoTitle,
   loadYouTubeApi,
   parseYouTubeId,
-  thumbnailUrl,
+  searchVideos,
   type VideoResult,
   type YTPlayer,
 } from "@/lib/youtube";
 import { BigX } from "@/components/BigX";
+import { Playlist } from "@/components/Playlist";
 
 type Judge = {
   id: string;
@@ -46,15 +59,11 @@ const ARRIVAL_MS = 2800;
 // Bars in the equalizer along the bottom of the "choose your song" screen.
 const EQ_BARS = 24;
 
-type PlaylistSong = {
-  key: number; // the same video can be added twice
-  id: string;
-  title?: string;
-  singer?: string;
+// A phone the host runs the show from (app/host/page.tsx).
+type Remote = {
+  conn: DataConnection;
+  seq: number; // the last of its commands that was carried out
 };
-
-// Longest name a singer can have, the same as a judge's.
-const SINGER_NAME_MAX = 24;
 
 // What one song earned its singer. The leaderboard adds these up for each singer.
 type Result = {
@@ -86,29 +95,40 @@ function rankSingers(results: Result[]) {
   return [...bySinger.values()].sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || a.xs - b.xs);
 }
 
-// How a song is named on screen: who sings it, if known, and its title.
-function songLabel(singer?: string | null, title?: string | null) {
-  return [singer?.trim(), title].filter(Boolean).join(" · ");
+function randomCode(length: number) {
+  const chars = "abcdefghjkmnpqrstuvwxyz23456789";
+  return Array.from(crypto.getRandomValues(new Uint8Array(length)), (n) => chars[n % chars.length]).join("");
 }
 
 function randomRoomCode() {
-  const chars = "abcdefghjkmnpqrstuvwxyz23456789";
-  return Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
+  return randomCode(6);
 }
 
-// The room belongs to the browser, not to the page. Its code is saved, so a reload brings back
-// the same QR code and the judges' phones find the host again without scanning.
-function savedRoomCode() {
+// A code that belongs to the browser, not to the page: it is saved, so a reload brings it back.
+function savedCode(name: string, create: () => string) {
   try {
-    let code = localStorage.getItem("karaoke-x-room");
+    let code = localStorage.getItem(name);
     if (!code) {
-      code = randomRoomCode();
-      localStorage.setItem("karaoke-x-room", code);
+      code = create();
+      localStorage.setItem(name, code);
     }
     return code;
   } catch {
-    return randomRoomCode();
+    return create();
   }
+}
+
+// The room's code is saved, so a reload brings back the same QR code and the judges' phones
+// find the host again without scanning.
+function savedRoomCode() {
+  return savedCode("karaoke-x-room", randomRoomCode);
+}
+
+// The key in the link to the host's remote. Only a phone that has it may run the show. It is
+// saved like the room's code, so the remote also finds the host again after a reload. Nobody
+// types it, so it is long.
+function savedRemoteKey() {
+  return savedCode("karaoke-x-remote-key", () => randomCode(16));
 }
 
 // How many times to ask again, a second apart, for a saved room that the broker says is taken.
@@ -117,10 +137,23 @@ const ROOM_RETRIES = 3;
 // While the judges move their score bars, the room hears about it at most this often.
 const SCORE_BROADCAST_MS = 150;
 
+// In fullscreen the judges' desk lies over the video, so a full room must not make it taller.
+// The lights go in one row, then in two or three as the room fills, and shrink to fit. A row is
+// added where it leaves the lights no smaller. This hands the layout to the stylesheet, as
+// --rows and --per-row (see --slot in globals.css).
+function deskStyle(judges: number) {
+  const rows = judges <= 18 ? 1 : judges <= 66 ? 2 : 3;
+  return { "--rows": rows, "--per-row": Math.max(Math.ceil(judges / rows), 1) } as React.CSSProperties;
+}
+
 export default function HostPage() {
   const [roomCode, setRoomCode] = useState<string | null>(null);
   const [peerError, setPeerError] = useState<string | null>(null);
   const [joinUrl, setJoinUrl] = useState("");
+  // The link that opens the host's remote. Whoever has it runs the show, so its QR code stays
+  // off the screen until the host asks for it.
+  const [remoteUrl, setRemoteUrl] = useState("");
+  const [remoteCodeShown, setRemoteCodeShown] = useState(false);
   const [, setRenderTick] = useState(0);
   const rerender = useCallback(() => setRenderTick((t) => t + 1), []);
 
@@ -142,7 +175,15 @@ export default function HostPage() {
   const playerRequestedRef = useRef(false);
   const videoIdRef = useRef("");
   const playerElRef = useRef<HTMLDivElement>(null);
-  const [videoError, setVideoError] = useState<string | null>(null);
+  const videoErrorRef = useRef<string | null>(null);
+  // The songs waiting their turn.
+  const playlistRef = useRef<PlaylistSong[]>([]);
+  // The leaderboard is open over the stage.
+  const boardOpenRef = useRef(false);
+  // Browsers keep sound muted until the first click or key press on the page.
+  const soundOnRef = useRef(false);
+  // The phones the host runs the show from.
+  const remotesRef = useRef(new Set<Remote>());
 
   const counts = useCallback(() => {
     let judgeCount = 0;
@@ -170,6 +211,33 @@ export default function HostPage() {
     return { singer: singerRef.current, score: scoreCount > 0 ? total : null, xs: xCount };
   }, [counts]);
 
+  // The host's remotes get the whole picture: the game as the screen has it, and the playlist.
+  // This refreshes the screen too, so a change the judges are not told about ends with it.
+  const updateRemotes = useCallback(() => {
+    const { judgeCount, xCount, scoreCount, total } = counts();
+    for (const remote of remotesRef.current) {
+      if (!remote.conn.open) continue;
+      const msg: RemoteState = {
+        type: "remote-state",
+        seq: remote.seq,
+        mode: modeRef.current,
+        status: statusRef.current,
+        title: titleRef.current,
+        singer: singerRef.current,
+        xCount,
+        judgeCount,
+        scoreCount,
+        total: revealedRef.current ? total : null,
+        boardOpen: boardOpenRef.current,
+        soundOn: soundOnRef.current,
+        error: videoErrorRef.current,
+        playlist: playlistRef.current,
+      };
+      remote.conn.send(msg);
+    }
+    rerender();
+  }, [counts, rerender]);
+
   const broadcast = useCallback(() => {
     const { judgeCount, xCount, scoreCount, total } = counts();
     for (const j of judgesRef.current.values()) {
@@ -189,8 +257,8 @@ export default function HostPage() {
       };
       j.conn.send(msg);
     }
-    rerender();
-  }, [counts, rerender]);
+    updateRemotes();
+  }, [counts, updateRemotes]);
 
   // A judge dragging the score bar sends many scores a second, and each one is news for every
   // judge. In a full room that is a flood, so those updates wait and go out together.
@@ -230,12 +298,12 @@ export default function HostPage() {
     return () => clearTimeout(timer);
   }, [arrival]);
 
-  // Browsers keep sound muted until the first click or key press on the page.
-  const [soundOn, setSoundOn] = useState(false);
+  // The first click or key press on the page turns the sound on.
   useEffect(() => {
     const unlock = () => {
       unlockAudio();
-      setSoundOn(true);
+      soundOnRef.current = true;
+      updateRemotes();
       window.removeEventListener("pointerdown", unlock);
       window.removeEventListener("keydown", unlock);
     };
@@ -245,19 +313,22 @@ export default function HostPage() {
       window.removeEventListener("pointerdown", unlock);
       window.removeEventListener("keydown", unlock);
     };
-  }, []);
+  }, [updateRemotes]);
 
   // --- Peer (WebRTC) setup: the host's browser acts as the game server ---
   useEffect(() => {
     let peer: Peer | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
+    const remoteKey = savedRemoteKey();
 
     const handleConnection = (conn: DataConnection) => {
       let judgeId: string | null = null;
+      // Set once this phone has shown the remote's key.
+      let remote: Remote | null = null;
 
       conn.on("data", (raw) => {
-        const msg = raw as JudgeMessage;
+        const msg = raw as JudgeMessage | RemoteMessage;
         if (msg.type === "hello") {
           judgeId = msg.judgeId;
           const existing = judgesRef.current.get(judgeId);
@@ -293,10 +364,33 @@ export default function HostPage() {
             judge.score = clampScore(msg.value);
           }
           broadcastSoon();
+        } else if (msg.type === "remote-hello") {
+          if (msg.key !== remoteKey) {
+            // The connection stays open, so the phone does not keep trying. Being no remote,
+            // nothing it sends is carried out.
+            const denied: RemoteDenied = { type: "remote-denied" };
+            conn.send(denied);
+            return;
+          }
+          remote ??= { conn, seq: 0 };
+          remotesRef.current.add(remote);
+          // The code has done its job, so it goes off the screen.
+          setRemoteCodeShown(false);
+          updateRemotes();
+        } else if (remote && "seq" in msg) {
+          remote.seq = msg.seq;
+          runCommand(msg);
+          // The remote waits for the state that comes after its command, so one goes out even
+          // if the command changed nothing.
+          updateRemotes();
         }
       });
 
       conn.on("close", () => {
+        if (remote) {
+          remotesRef.current.delete(remote);
+          rerender();
+        }
         if (!judgeId) return;
         const judge = judgesRef.current.get(judgeId);
         if (judge?.conn === conn) judge.conn = null;
@@ -322,6 +416,7 @@ export default function HostPage() {
         setRoomCode(code);
         setPeerError(null);
         setJoinUrl(`${window.location.origin}/judge?room=${code}`);
+        setRemoteUrl(`${window.location.origin}/host?room=${code}&key=${remoteKey}`);
       });
       peer.on("connection", handleConnection);
       peer.on("disconnected", () => peer?.reconnect());
@@ -345,13 +440,13 @@ export default function HostPage() {
       clearTimeout(retryTimer);
       closePeer();
     };
-  }, [broadcast, broadcastSoon, checkLose, announceJudge]);
+  }, [broadcast, broadcastSoon, checkLose, announceJudge, updateRemotes, rerender]);
 
   // --- YouTube player ---
   const selectVideo = useCallback(
-    async (videoId: string, title?: string, singer?: string) => {
+    async (videoId: string, title?: string | null, singer?: string) => {
       unlockAudio(); // user gesture: lets the host screen play buzzers later
-      setVideoError(null);
+      videoErrorRef.current = null;
       // The song that was on screen can no longer change, so its result is kept.
       const result = roundResult();
       if (result) resultsRef.current.push(result);
@@ -405,11 +500,10 @@ export default function HostPage() {
             statusRef.current = "idle";
             // The round is off, and so are the scores given for it.
             for (const j of judgesRef.current.values()) j.score = null;
-            setVideoError(
+            videoErrorRef.current =
               e.data === 101 || e.data === 150
                 ? "This video doesn't allow embedding. Pick another one."
-                : "This video can't be played. Pick another one.",
-            );
+                : "This video can't be played. Pick another one.";
             broadcast();
           },
         },
@@ -419,39 +513,49 @@ export default function HostPage() {
   );
 
   // --- Playlist: songs waiting their turn; the host starts each one with a click ---
-  const [playlist, setPlaylist] = useState<PlaylistSong[]>([]);
   const playlistKeyRef = useRef(0);
+  const playlist = playlistRef.current;
   const nextSong = playlist.at(0);
 
-  const addToPlaylist = useCallback((id: string, title?: string, singer?: string) => {
-    const key = ++playlistKeyRef.current;
-    setPlaylist((list) => [...list, { key, id, title, singer }]);
-    // Pasted links come without a title; look it up so the list is readable.
-    if (!title) {
-      void fetchVideoTitle(id).then((found) => {
-        if (found) setPlaylist((list) => list.map((s) => (s.key === key ? { ...s, title: found } : s)));
-      });
-    }
-  }, []);
+  // The judges are not told about the playlist, so a change to it goes to the remotes only.
+  const setPlaylist = useCallback(
+    (change: (list: PlaylistSong[]) => PlaylistSong[]) => {
+      playlistRef.current = change(playlistRef.current);
+      updateRemotes();
+    },
+    [updateRemotes],
+  );
 
-  const removeFromPlaylist = (key: number) => setPlaylist((list) => list.filter((s) => s.key !== key));
+  const addToPlaylist = useCallback(
+    (id: string, title?: string | null, singer = "") => {
+      const key = ++playlistKeyRef.current;
+      setPlaylist((list) => [...list, { key, id, title: title ?? null, singer }]);
+      // Pasted links come without a title; look it up so the list is readable.
+      if (!title) {
+        void fetchVideoTitle(id).then((found) => {
+          if (found) setPlaylist((list) => list.map((s) => (s.key === key ? { ...s, title: found } : s)));
+        });
+      }
+    },
+    [setPlaylist],
+  );
 
-  const setPlaylistSinger = (key: number, singer: string) =>
-    setPlaylist((list) => list.map((s) => (s.key === key ? { ...s, singer } : s)));
+  const removeFromPlaylist = (key: number) => setPlaylist((list) => withoutSong(list, key));
 
-  const moveInPlaylist = (key: number, to: number) =>
-    setPlaylist((list) => {
-      const from = list.findIndex((s) => s.key === key);
-      if (from < 0 || from === to) return list;
-      const next = [...list];
-      next.splice(to, 0, ...next.splice(from, 1));
-      return next;
-    });
+  const setPlaylistSinger = (key: number, singer: string) => setPlaylist((list) => withSinger(list, key, singer));
+
+  const moveInPlaylist = (key: number, to: number) => setPlaylist((list) => withSongAt(list, key, to));
+
+  // Starts a song from the playlist, if it is still there.
+  const playSong = (key: number) => {
+    const song = playlistRef.current.find((s) => s.key === key);
+    if (!song) return;
+    playlistRef.current = withoutSong(playlistRef.current, key);
+    void selectVideo(song.id, song.title, song.singer);
+  };
 
   const playNext = () => {
-    if (!nextSong) return;
-    setPlaylist((list) => list.filter((s) => s.key !== nextSong.key));
-    void selectVideo(nextSong.id, nextSong.title, nextSong.singer);
+    if (nextSong) playSong(nextSong.key);
   };
 
   // --- Fullscreen: the whole stage (video + X bar) goes fullscreen ---
@@ -520,7 +624,41 @@ export default function HostPage() {
   };
 
   // --- Leaderboard: what each singer has earned so far, shown over the stage ---
-  const [boardOpen, setBoardOpen] = useState(false);
+  const setBoardOpen = (open: boolean) => {
+    boardOpenRef.current = open;
+    updateRemotes();
+  };
+
+  // --- The host's remote: a phone that works the same controls as this page ---
+  // The connection it comes through is set up once, and this always runs the controls as they are now.
+  const runCommand = useEffectEvent((command: RemoteCommand) => {
+    switch (command.type) {
+      case "add":
+        return addToPlaylist(command.id, command.title, command.singer.slice(0, SINGER_NAME_MAX));
+      case "remove":
+        return removeFromPlaylist(command.key);
+      case "move":
+        return moveInPlaylist(command.key, command.to);
+      case "singer":
+        return setPlaylistSinger(command.key, command.singer.slice(0, SINGER_NAME_MAX));
+      case "play":
+        return playSong(command.key);
+      case "mode":
+        return setMode(command.mode);
+      case "board":
+        return setBoardOpen(command.open);
+      // The leaderboard would cover the score these two bring up, and the host is not at the
+      // screen to close it.
+      case "stop":
+        if (modeRef.current !== "score" || statusRef.current !== "playing") return;
+        boardOpenRef.current = false;
+        return stopAndReveal();
+      case "reveal":
+        if (modeRef.current !== "score" || statusRef.current !== "survived") return;
+        boardOpenRef.current = false;
+        return revealScore();
+    }
+  });
 
   const judges = [...judgesRef.current.values()];
   const onlineJudges = judges.filter((j) => j.conn);
@@ -529,6 +667,8 @@ export default function HostPage() {
   const mode = modeRef.current;
   const status = statusRef.current;
   const revealed = revealedRef.current;
+  const boardOpen = boardOpenRef.current;
+  const remoteCount = remotesRef.current.size;
   // Where the total sits on the red-to-green scale: the average over all the judges,
   // with a judge who gave no score counting as 0.
   const totalLevel = judgeCount > 0 ? total / judgeCount : 0;
@@ -546,7 +686,7 @@ export default function HostPage() {
           KARAOKE <BigX state="on" className="logo-x" />
         </h1>
         {nowPlaying && status !== "idle" && <p className="now-playing">♪ {nowPlaying}</p>}
-        {!soundOn && (
+        {!soundOnRef.current && (
           <button type="button" className="sound-hint pulse">
             Click anywhere to turn sound on
           </button>
@@ -722,6 +862,7 @@ export default function HostPage() {
 
             <div
               className="x-bar"
+              style={deskStyle(onlineJudges.length)}
               aria-label={
                 mode === "x"
                   ? `${xCount} of ${judgeCount} judges pressed X`
@@ -747,7 +888,7 @@ export default function HostPage() {
             </div>
           </div>
 
-          {videoError && <p className="error">{videoError}</p>}
+          {videoErrorRef.current && <p className="error">{videoErrorRef.current}</p>}
           <SongPicker
             onSelect={selectVideo}
             onAdd={addToPlaylist}
@@ -794,6 +935,40 @@ export default function HostPage() {
               </>
             ) : (
               <p className="muted">No songs lined up. Add some with “+ Playlist”.</p>
+            )}
+          </div>
+
+          <div className="panel qr-card">
+            <h2>Remote</h2>
+            {remoteCodeShown && remoteUrl ? (
+              <>
+                <div className="qr">
+                  <QRCodeSVG value={remoteUrl} size={140} marginSize={1} />
+                </div>
+                <p className="muted">For the host's phone only: whoever scans this runs the show.</p>
+                <a className="join-link" href={remoteUrl} target="_blank" rel="noreferrer">
+                  Open the remote in a new tab
+                </a>
+                <button type="button" className="btn btn-ghost" onClick={() => setRemoteCodeShown(false)}>
+                  Hide code
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="muted">
+                  {remoteCount === 0
+                    ? "Run the show from your phone."
+                    : `${remoteCount} ${remoteCount === 1 ? "phone" : "phones"} connected.`}
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={!remoteUrl}
+                  onClick={() => setRemoteCodeShown(true)}
+                >
+                  Show code
+                </button>
+              </>
             )}
           </div>
 
@@ -932,198 +1107,6 @@ function Leaderboard({ results, onClose }: { results: Result[]; onClose: () => v
   );
 }
 
-// How many upcoming songs the playlist shows until it is expanded.
-const PLAYLIST_PREVIEW = 4;
-
-// How far the pointer travels before a press on a song turns into a drag.
-const DRAG_START_PX = 5;
-
-// A press on a song. It becomes a drag once the pointer moves far enough.
-type SongPress = {
-  pointerId: number;
-  key: number;
-  from: number;
-  to: number;
-  startY: number;
-  // Where each song sat when the drag started; unset until then.
-  rows?: { top: number; height: number }[];
-  gap: number;
-};
-
-// What the list needs to draw a drag in progress.
-type SongDrag = {
-  key: number;
-  from: number;
-  to: number; // where the song lands if dropped now
-  dy: number;
-  shift: number; // how far the songs in between slide to make room
-};
-
-function Playlist({
-  songs,
-  onMove,
-  onRemove,
-  onSinger,
-}: {
-  songs: PlaylistSong[];
-  onMove: (key: number, to: number) => void;
-  onRemove: (key: number) => void;
-  onSinger: (key: number, singer: string) => void;
-}) {
-  const listRef = useRef<HTMLOListElement>(null);
-  const pressRef = useRef<SongPress | null>(null);
-  const [drag, setDrag] = useState<SongDrag | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  // The songs on screen are always the front of the queue, so their positions match `songs`.
-  const shown = expanded ? songs : songs.slice(0, PLAYLIST_PREVIEW);
-  // A drag is void if its song has moved on its own, e.g. the song above started playing.
-  const isCurrent = (d: { key: number; from: number }) => songs[d.from]?.key === d.key;
-  const active = drag && isCurrent(drag) ? drag : null;
-
-  const onPointerDown = (e: React.PointerEvent<HTMLLIElement>, key: number, index: number) => {
-    const target = e.target as Element;
-    // A press on the singer's name is for typing in it, not for dragging the song.
-    if (pressRef.current || e.button !== 0 || target.closest(".playlist-remove, .playlist-singer")) return;
-    // A finger on a song scrolls the page, so touch drags start from the grip only.
-    if (e.pointerType !== "mouse" && !target.closest(".playlist-grip")) return;
-    pressRef.current = { pointerId: e.pointerId, key, from: index, to: index, startY: e.pageY, gap: 0 };
-    e.currentTarget.setPointerCapture(e.pointerId);
-  };
-
-  const onPointerMove = (e: React.PointerEvent<HTMLLIElement>) => {
-    const press = pressRef.current;
-    const list = listRef.current;
-    if (!press || press.pointerId !== e.pointerId || !list) return;
-    let dy = e.pageY - press.startY;
-
-    if (!press.rows) {
-      if (Math.abs(dy) < DRAG_START_PX) return;
-      press.rows = Array.from(list.children, (el) => {
-        const { top, height } = el.getBoundingClientRect();
-        return { top: top + window.scrollY, height };
-      });
-      press.gap = parseFloat(getComputedStyle(list).rowGap) || 0;
-    }
-    const rows = press.rows;
-    const row = rows.at(press.from);
-    const first = rows.at(0);
-    const last = rows.at(-1);
-    if (!row || !first || !last) return;
-
-    // Keep the song inside the list.
-    dy = Math.max(first.top - row.top, Math.min(dy, last.top + last.height - row.top - row.height));
-    // It takes a neighbour's place once its leading edge passes that neighbour's middle.
-    const top = row.top + dy;
-    const bottom = top + row.height;
-    const passedBelow = rows.filter((r, i) => i > press.from && r.top + r.height / 2 < bottom).length;
-    const passedAbove = rows.filter((r, i) => i < press.from && r.top + r.height / 2 > top).length;
-    press.to = press.from + passedBelow - passedAbove;
-    setDrag({ key: press.key, from: press.from, to: press.to, dy, shift: row.height + press.gap });
-  };
-
-  const endPress = (e: React.PointerEvent<HTMLLIElement>, drop: boolean) => {
-    const press = pressRef.current;
-    if (press?.pointerId !== e.pointerId) return;
-    pressRef.current = null;
-    setDrag(null);
-    if (drop && press.rows && isCurrent(press)) onMove(press.key, press.to);
-  };
-
-  // Keyboard version of the drag: the arrow keys move the focused song.
-  const onGripKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, key: number, index: number) => {
-    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-    e.preventDefault(); // keep the page from scrolling
-    const to = index + (e.key === "ArrowUp" ? -1 : 1);
-    if (to < 0 || to >= shown.length) return;
-    onMove(key, to);
-    // Moving the song in the list can make its grip lose focus.
-    const grip = e.currentTarget;
-    requestAnimationFrame(() => grip.focus());
-  };
-
-  return (
-    <>
-      <ol ref={listRef} className={`playlist ${active ? "is-sorting" : ""}`}>
-        {shown.map((song, i) => {
-          let offset = 0;
-          if (active) {
-            if (i === active.from) offset = active.dy;
-            else if (i > active.from && i <= active.to) offset = -active.shift;
-            else if (i < active.from && i >= active.to) offset = active.shift;
-          }
-          return (
-            <li
-              key={song.key}
-              className={active?.from === i ? "dragging" : undefined}
-              style={offset ? { transform: `translateY(${offset}px)` } : undefined}
-              onPointerDown={(e) => onPointerDown(e, song.key, i)}
-              onPointerMove={onPointerMove}
-              onPointerUp={(e) => endPress(e, true)}
-              onPointerCancel={(e) => endPress(e, false)}
-            >
-              <button
-                type="button"
-                className="playlist-grip"
-                onKeyDown={(e) => onGripKeyDown(e, song.key, i)}
-                aria-label={`Reorder ${song.title ?? "song"}: drag it, or press the up and down arrow keys`}
-                title="Drag to reorder"
-              >
-                <GripIcon />
-              </button>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={thumbnailUrl(song.id)} alt="" draggable={false} />
-              <span className="playlist-text">
-                <span className="playlist-title">{song.title ?? "YouTube video"}</span>
-                <input
-                  className="playlist-singer"
-                  value={song.singer ?? ""}
-                  maxLength={SINGER_NAME_MAX}
-                  onChange={(e) => onSinger(song.key, e.target.value)}
-                  placeholder="Add singer"
-                  aria-label={`Who sings ${song.title ?? "this song"}`}
-                />
-              </span>
-              <button
-                type="button"
-                className="playlist-remove"
-                onClick={() => onRemove(song.key)}
-                aria-label={`Remove ${song.title ?? "song"} from playlist`}
-                title="Remove"
-              >
-                ×
-              </button>
-            </li>
-          );
-        })}
-      </ol>
-      {songs.length > PLAYLIST_PREVIEW && (
-        <button
-          type="button"
-          className="playlist-more"
-          onClick={() => setExpanded(!expanded)}
-          aria-expanded={expanded}
-        >
-          {expanded ? "Show less ▴" : `Show ${songs.length - shown.length} more ▾`}
-        </button>
-      )}
-    </>
-  );
-}
-
-function GripIcon() {
-  return (
-    <svg viewBox="0 0 10 16" aria-hidden="true">
-      <path
-        d="M3 3h.01M7 3h.01M3 8h.01M7 8h.01M3 13h.01M7 13h.01"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
 function SongPicker({
   onSelect,
   onAdd,
@@ -1228,23 +1211,12 @@ function SongPicker({
 
     setLoading(true);
     setMessage(null);
-    try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(text)}`);
-      const data = (await res.json()) as { results?: VideoResult[]; error?: string };
-      if (!res.ok) {
-        setResults([]);
-        setMessage(data.error ?? "Search failed.");
-      } else {
-        setResults(data.results ?? []);
-        if (!data.results?.length) setMessage("No results.");
-        // A new search starts from the first song, wherever the last one was left.
-        listRef.current?.scrollTo({ left: 0 });
-      }
-    } catch {
-      setMessage("Search failed.");
-    } finally {
-      setLoading(false);
-    }
+    const found = await searchVideos(text);
+    setResults(found.results);
+    setMessage(found.message);
+    // A new search starts from the first song, wherever the last one was left.
+    listRef.current?.scrollTo({ left: 0 });
+    setLoading(false);
   };
 
   return (
