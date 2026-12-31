@@ -2,12 +2,19 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { DataConnection, Peer } from "peerjs";
+import { fetchIceConfig } from "@/lib/ice";
 import { PEER_PREFIX, type HostMessage, type JudgeMessage } from "@/lib/protocol";
 import { clampScore, MAX_SCORE, scoreStyle } from "@/lib/score";
 import { playBuzzer, unlockAudio } from "@/lib/buzzer";
 import { BigX } from "@/components/BigX";
 
-type ConnState = "connecting" | "connected" | "reconnecting" | "not-found";
+type ConnState = "connecting" | "connected" | "reconnecting" | "not-found" | "unreachable" | "unsupported";
+
+// A try that has not connected after this long is given up, and the next one starts.
+const CONNECT_TIMEOUT_MS = 15000;
+
+// The pause between two tries.
+const RETRY_MS = 2000;
 
 // A score and the round it was given in.
 type RoundScore = { round: number; value: number };
@@ -106,17 +113,50 @@ function JudgeControls({ room, name }: { room: string; name: string }) {
 
   useEffect(() => {
     let peer: Peer | null = null;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    // Either the deadline of the try in progress or the pause before the next one.
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
+    // Counts the tries given up, so a slow one can tell it is no longer wanted.
+    let givenUp = 0;
     const judgeId = getJudgeId();
 
-    const connect = () => {
-      if (cancelled || !peer || peer.destroyed) return;
-      if (peer.disconnected) peer.reconnect();
+    const dropPeer = () => {
+      const old = peer;
+      peer = null;
+      old?.destroy();
+    };
+
+    // Gives up on the try in progress and starts the next one after a pause.
+    const retry = (state: ConnState) => {
+      if (cancelled) return;
+      givenUp++;
+      // A connection that fails before it opens never says so, and stays around until it is closed.
+      const conn = connRef.current;
+      connRef.current = null;
+      conn?.close();
+      // While the room is missing, the same peer keeps asking for it. After anything else the
+      // next try starts clean: the broker may have dropped this peer, or its servers expired.
+      if (state !== "not-found") dropPeer();
+      setConnState(state);
+      clearTimeout(timer);
+      timer = setTimeout(connect, RETRY_MS);
+    };
+
+    // Each step of a try gets this long: reaching the broker, then reaching the screen.
+    const setDeadline = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => retry("unreachable"), CONNECT_TIMEOUT_MS);
+    };
+
+    const dial = () => {
+      if (cancelled || !peer) return;
+      setDeadline();
       const conn = peer.connect(PEER_PREFIX + room, { reliable: true });
       connRef.current = conn;
 
       conn.on("open", () => {
+        if (connRef.current !== conn) return;
+        clearTimeout(timer);
         setConnState("connected");
         const hello: JudgeMessage = { type: "hello", judgeId, name };
         conn.send(hello);
@@ -133,30 +173,46 @@ function JudgeControls({ room, name }: { room: string; name: string }) {
         setVoted(msg.voted);
       });
       conn.on("close", () => {
-        if (cancelled || connRef.current !== conn) return;
-        setConnState("reconnecting");
-        retryTimer = setTimeout(connect, 2000);
+        if (connRef.current === conn) retry("reconnecting");
+      });
+      // The phone and the screen found no path to each other.
+      conn.on("error", (err) => {
+        if (connRef.current !== conn || err.type !== "negotiation-failed") return;
+        retry(conn.open ? "reconnecting" : "unreachable");
       });
     };
 
-    const start = async () => {
-      const { Peer } = await import("peerjs");
+    const openPeer = async () => {
+      const mine = givenUp;
+      setDeadline();
+      const [{ Peer }, config] = await Promise.all([import("peerjs"), fetchIceConfig()]);
+      if (cancelled || mine !== givenUp) return;
+      const p = new Peer({ config });
+      peer = p;
+      p.on("open", () => {
+        if (peer === p) dial();
+      });
+      p.on("error", (err) => {
+        // Once connected, the phone talks to the screen directly and no longer needs the broker.
+        if (peer !== p || connRef.current?.open) return;
+        if (err.type === "browser-incompatible") {
+          clearTimeout(timer);
+          setConnState("unsupported");
+        } else retry(err.type === "peer-unavailable" ? "not-found" : "unreachable");
+      });
+    };
+
+    const connect = () => {
       if (cancelled) return;
-      peer = new Peer();
-      peer.on("open", connect);
-      peer.on("error", (err) => {
-        if (cancelled) return;
-        if (err.type === "peer-unavailable") setConnState("not-found");
-        else setConnState("reconnecting");
-        clearTimeout(retryTimer);
-        retryTimer = setTimeout(connect, 3000);
-      });
+      if (peer?.open) return dial();
+      dropPeer();
+      void openPeer();
     };
 
-    void start();
+    connect();
     return () => {
       cancelled = true;
-      clearTimeout(retryTimer);
+      clearTimeout(timer);
       peer?.destroy();
     };
   }, [room, name]);
@@ -213,6 +269,8 @@ function JudgeControls({ room, name }: { room: string; name: string }) {
 
   let statusText: string;
   if (connState === "not-found") statusText = "Room not found — is the karaoke screen open?";
+  else if (connState === "unreachable") statusText = "Can't reach the screen. Try switching between Wi-Fi and mobile data.";
+  else if (connState === "unsupported") statusText = "This browser can't join. Open the link in Safari or Chrome.";
   else if (connState !== "connected") statusText = "Connecting to the karaoke screen…";
   else if (!state || state.status === "idle") statusText = "Waiting for a song…";
   else if (state.status === "lost") statusText = "Eliminated! Waiting for the next song…";

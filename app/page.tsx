@@ -13,6 +13,7 @@ import {
   type JudgeMessage,
 } from "@/lib/protocol";
 import { clampScore, scoreStyle } from "@/lib/score";
+import { fetchIceConfig } from "@/lib/ice";
 import { isAudioRunning, playBuzzer, playGameOver, playJudgeJoin, unlockAudio } from "@/lib/buzzer";
 import {
   fetchVideoTitle,
@@ -95,6 +96,27 @@ function randomRoomCode() {
   return Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
 }
 
+// The room belongs to the browser, not to the page. Its code is saved, so a reload brings back
+// the same QR code and the judges' phones find the host again without scanning.
+function savedRoomCode() {
+  try {
+    let code = localStorage.getItem("karaoke-x-room");
+    if (!code) {
+      code = randomRoomCode();
+      localStorage.setItem("karaoke-x-room", code);
+    }
+    return code;
+  } catch {
+    return randomRoomCode();
+  }
+}
+
+// How many times to ask again, a second apart, for a saved room that the broker says is taken.
+const ROOM_RETRIES = 3;
+
+// While the judges move their score bars, the room hears about it at most this often.
+const SCORE_BROADCAST_MS = 150;
+
 export default function HostPage() {
   const [roomCode, setRoomCode] = useState<string | null>(null);
   const [peerError, setPeerError] = useState<string | null>(null);
@@ -170,7 +192,17 @@ export default function HostPage() {
     rerender();
   }, [counts, rerender]);
 
-  // Only X mode stops a song; in score mode it always plays to the end.
+  // A judge dragging the score bar sends many scores a second, and each one is news for every
+  // judge. In a full room that is a flood, so those updates wait and go out together.
+  const broadcastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const broadcastSoon = useCallback(() => {
+    broadcastTimerRef.current ??= setTimeout(() => {
+      broadcastTimerRef.current = undefined;
+      broadcast();
+    }, SCORE_BROADCAST_MS);
+  }, [broadcast]);
+
+  // Only in X mode do the judges stop a song. In score mode it plays to the end, unless the host stops it.
   const checkLose = useCallback(() => {
     if (modeRef.current !== "x" || statusRef.current !== "playing") return;
     const { judgeCount, xCount } = counts();
@@ -218,6 +250,7 @@ export default function HostPage() {
   // --- Peer (WebRTC) setup: the host's browser acts as the game server ---
   useEffect(() => {
     let peer: Peer | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
 
     const handleConnection = (conn: DataConnection) => {
@@ -259,7 +292,7 @@ export default function HostPage() {
           if (judge && statusRef.current !== "idle" && msg.round === roundRef.current) {
             judge.score = clampScore(msg.value);
           }
-          broadcast();
+          broadcastSoon();
         }
       });
 
@@ -273,11 +306,17 @@ export default function HostPage() {
       });
     };
 
-    const start = async () => {
-      const { Peer } = await import("peerjs");
+    // destroy() disconnects the peer first, and the "disconnected" handler below would reconnect it.
+    // The dead peer would then keep the room for itself, so it stops listening before it goes.
+    const closePeer = () => {
+      peer?.removeAllListeners();
+      peer?.destroy();
+    };
+
+    const start = async (code: string, retries: number) => {
+      const [{ Peer }, config] = await Promise.all([import("peerjs"), fetchIceConfig()]);
       if (cancelled) return;
-      const code = randomRoomCode();
-      peer = new Peer(PEER_PREFIX + code);
+      peer = new Peer(PEER_PREFIX + code, { config });
 
       peer.on("open", () => {
         setRoomCode(code);
@@ -288,20 +327,25 @@ export default function HostPage() {
       peer.on("disconnected", () => peer?.reconnect());
       peer.on("error", (err) => {
         if (err.type === "unavailable-id") {
-          peer?.destroy();
-          void start();
+          closePeer();
+          // Right after a reload the broker may not have let go of the page that was closed, so
+          // the saved room is asked for again. If it stays taken, another tab is hosting it, and
+          // this page opens a room of its own, which lasts until the page is reloaded.
+          if (retries > 0) retryTimer = setTimeout(() => void start(code, retries - 1), 1000);
+          else void start(randomRoomCode(), 0);
         } else if (err.type !== "peer-unavailable") {
           setPeerError(`Connection problem (${err.type}). Try reloading the page.`);
         }
       });
     };
 
-    void start();
+    void start(savedRoomCode(), ROOM_RETRIES);
     return () => {
       cancelled = true;
-      peer?.destroy();
+      clearTimeout(retryTimer);
+      closePeer();
     };
-  }, [broadcast, checkLose, announceJudge]);
+  }, [broadcast, broadcastSoon, checkLose, announceJudge]);
 
   // --- YouTube player ---
   const selectVideo = useCallback(
@@ -311,7 +355,10 @@ export default function HostPage() {
       // The song that was on screen can no longer change, so its result is kept.
       const result = roundResult();
       if (result) resultsRef.current.push(result);
-      roundRef.current += 1;
+      // Rounds are numbered by the clock, so no two are alike, even across a reload of this page.
+      // The judges' phones stay in the room through a reload, and a score one of them kept from
+      // before it must not pass for a score in a later round.
+      roundRef.current = Math.max(roundRef.current + 1, Date.now());
       for (const j of judgesRef.current.values()) j.score = null;
       revealedRef.current = false;
       statusRef.current = "playing";
@@ -462,6 +509,14 @@ export default function HostPage() {
   const revealScore = () => {
     revealedRef.current = true;
     broadcast();
+  };
+
+  // Score mode: the host cuts the song short and goes straight to its score.
+  const stopAndReveal = () => {
+    if (statusRef.current !== "playing") return;
+    statusRef.current = "survived";
+    playerRef.current?.stopVideo();
+    revealScore();
   };
 
   // --- Leaderboard: what each singer has earned so far, shown over the stage ---
@@ -651,6 +706,20 @@ export default function HostPage() {
               <PodiumIcon />
             </button>
 
+            {/* The leaderboard would cover the score this button brings up, so the button waits for it to close. */}
+            {status === "playing" && mode === "score" && !boardOpen && (
+              <button
+                type="button"
+                className="fs-btn stop-btn"
+                onClick={stopAndReveal}
+                aria-label="Stop the song and show the final score"
+                title="Stop the song and show the final score"
+              >
+                <StopIcon />
+                <span>Stop & show score</span>
+              </button>
+            )}
+
             <div
               className="x-bar"
               aria-label={
@@ -684,6 +753,7 @@ export default function HostPage() {
             onAdd={addToPlaylist}
             addedIds={new Set(playlist.map((s) => s.id))}
             inputRef={pickerInputRef}
+            covered={isFull}
           />
         </section>
 
@@ -783,6 +853,14 @@ function PodiumIcon() {
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+    </svg>
+  );
+}
+
+function StopIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor" />
     </svg>
   );
 }
@@ -1051,11 +1129,14 @@ function SongPicker({
   onAdd,
   addedIds,
   inputRef,
+  covered,
 }: {
   onSelect: (id: string, title?: string, singer?: string) => void;
   onAdd: (id: string, title?: string, singer?: string) => void;
   addedIds: Set<string>;
   inputRef: React.RefObject<HTMLInputElement | null>;
+  // The stage is in fullscreen, over the whole page.
+  covered: boolean;
 }) {
   const [query, setQuery] = useState("");
   // Who sings the next song picked here. It goes with one song, then the box empties for the next singer.
@@ -1064,6 +1145,67 @@ function SongPicker({
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const pastedId = parseYouTubeId(query);
+
+  // The results open in a tray pinned to the bottom of the page, as a row that scrolls sideways.
+  const open = results.length > 0;
+  const formRef = useRef<HTMLFormElement>(null);
+  const trayRef = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  // Which ends of the row have more songs past them, to show the arrows only where they lead somewhere.
+  const [more, setMore] = useState({ before: false, after: false });
+
+  const checkEnds = useCallback(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const before = list.scrollLeft > 4;
+    const after = list.scrollLeft + list.clientWidth < list.scrollWidth - 4;
+    setMore((m) => (m.before === before && m.after === after ? m : { before, after }));
+  }, []);
+
+  useEffect(() => {
+    checkEnds();
+    window.addEventListener("resize", checkEnds);
+    return () => window.removeEventListener("resize", checkEnds);
+  }, [results, checkEnds]);
+
+  // The tray covers the bottom of the page, so the page grows by the tray's height (--tray-h in
+  // globals.css) and everything under it can still be scrolled into view.
+  useEffect(() => {
+    const tray = trayRef.current;
+    if (!tray) return;
+    const root = document.documentElement;
+    const sync = () => root.style.setProperty("--tray-h", `${tray.offsetHeight}px`);
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(tray);
+    // It opens over the search box, which moves back into view above it.
+    formRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--tray-h");
+    };
+  }, [open]);
+
+  const slide = (direction: -1 | 1) => {
+    const list = listRef.current;
+    list?.scrollBy({ left: direction * list.clientWidth * 0.8, behavior: "smooth" });
+  };
+
+  const closeResults = useCallback(() => {
+    setResults([]);
+    inputRef.current?.focus();
+  }, [inputRef]);
+
+  // Escape closes the tray from anywhere on the page. Under a fullscreen stage the tray is out of
+  // sight and Escape belongs to the stage.
+  useEffect(() => {
+    if (!open || covered) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeResults();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, covered, closeResults]);
 
   const clear = () => {
     setQuery("");
@@ -1095,6 +1237,8 @@ function SongPicker({
       } else {
         setResults(data.results ?? []);
         if (!data.results?.length) setMessage("No results.");
+        // A new search starts from the first song, wherever the last one was left.
+        listRef.current?.scrollTo({ left: 0 });
       }
     } catch {
       setMessage("Search failed.");
@@ -1105,7 +1249,7 @@ function SongPicker({
 
   return (
     <div className="picker">
-      <form onSubmit={submit} className="picker-form">
+      <form ref={formRef} onSubmit={submit} className="picker-form">
         <input
           ref={inputRef}
           className="field"
@@ -1139,42 +1283,81 @@ function SongPicker({
         </button>
       </form>
       {message && <p className="muted">{message}</p>}
-      {results.length > 0 && (
-        <ul className="results">
-          {results.map((r) => (
-            <li key={r.id} className="panel result-card">
-              <button
-                type="button"
-                className="result-play"
-                onClick={() => {
-                  onSelect(r.id, r.title, singer);
-                  setResults([]);
-                  setQuery("");
-                  setSinger("");
-                }}
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={r.thumbnail} alt="" />
-                <span className="result-title">{r.title}</span>
-                <span className="result-channel">{r.channel}</span>
-              </button>
-              {/* Results stay open after adding so several songs can be lined up. */}
-              <button
-                type="button"
-                className="btn btn-ghost result-add"
-                disabled={addedIds.has(r.id)}
-                onClick={() => {
-                  onAdd(r.id, r.title, singer);
-                  setSinger("");
-                }}
-                aria-label={`Add ${r.title} to playlist`}
-              >
-                {addedIds.has(r.id) ? "✓ In playlist" : "+ Playlist"}
-              </button>
-            </li>
-          ))}
-        </ul>
+      {open && (
+        <section ref={trayRef} className="results-tray" aria-label="Search results">
+          <h2>Results · {results.length}</h2>
+          <button type="button" className="results-close" onClick={closeResults} aria-label="Close results">
+            ×
+          </button>
+          <ul ref={listRef} className="results" onScroll={checkEnds}>
+            {results.map((r) => (
+              <li key={r.id} className="panel result-card">
+                <button
+                  type="button"
+                  className="result-play"
+                  onClick={() => {
+                    onSelect(r.id, r.title, singer);
+                    setResults([]);
+                    setQuery("");
+                    setSinger("");
+                  }}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={r.thumbnail} alt="" />
+                  <span className="result-title">{r.title}</span>
+                  <span className="result-channel">{r.channel}</span>
+                </button>
+                {/* Results stay open after adding so several songs can be lined up. */}
+                <button
+                  type="button"
+                  className="btn btn-ghost result-add"
+                  disabled={addedIds.has(r.id)}
+                  onClick={() => {
+                    onAdd(r.id, r.title, singer);
+                    setSinger("");
+                  }}
+                  aria-label={`Add ${r.title} to playlist`}
+                >
+                  {addedIds.has(r.id) ? "✓ In playlist" : "+ Playlist"}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            className="fs-btn results-nav results-prev"
+            onClick={() => slide(-1)}
+            disabled={!more.before}
+            aria-label="Previous songs"
+          >
+            <ChevronIcon back />
+          </button>
+          <button
+            type="button"
+            className="fs-btn results-nav results-next"
+            onClick={() => slide(1)}
+            disabled={!more.after}
+            aria-label="More songs"
+          >
+            <ChevronIcon />
+          </button>
+        </section>
       )}
     </div>
+  );
+}
+
+function ChevronIcon({ back = false }: { back?: boolean }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        d={back ? "M15 5l-7 7 7 7" : "M9 5l7 7-7 7"}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
   );
 }

@@ -404,7 +404,9 @@ a:focus-visible {
 .host {
   max-width: 1400px;
   margin: 0 auto;
-  padding: 22px 20px 48px;
+  /* --tray-h is the height of the search results tray while it is open (SongPicker in page.tsx).
+     The tray covers the bottom of the window, so the page grows by that much. */
+  padding: 22px 20px calc(48px + var(--tray-h, 0px));
 }
 
 .host-header {
@@ -1066,6 +1068,45 @@ a:focus-visible {
   border-color: var(--gold);
 }
 
+/* Score mode, while a song plays: stops it and shows the final score. It sits at the right edge of
+   the video, just under YouTube's own row of buttons (mute, captions, settings), which is 48px tall. */
+.stop-btn {
+  top: 64px;
+  right: 18px;
+  bottom: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: auto;
+  min-width: 44px;
+  padding: 0 14px 0 10px;
+  font-family: var(--font-display-stack);
+  font-size: 0.95rem;
+  letter-spacing: 0.1em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.stop-btn svg {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  color: var(--red-hi);
+}
+
+/* On a small screen only the stop sign is left, so the button covers less of the video. */
+@media (max-width: 600px) {
+  .stop-btn {
+    padding: 0;
+  }
+
+  .stop-btn span {
+    display: none;
+  }
+}
+
 .hud {
   position: absolute;
   top: 0;
@@ -1222,6 +1263,12 @@ a:focus-visible {
   right: 68px;
 }
 
+/* Under the two buttons, clear of the song title. */
+.screen.is-full .stop-btn {
+  top: 68px;
+  right: 14px;
+}
+
 .screen.is-full .video-box {
   position: absolute;
   inset: 0;
@@ -1272,6 +1319,8 @@ a:focus-visible {
   box-shadow:
     0 6px 0 var(--ink),
     0 22px 40px rgba(0, 0, 0, 0.5);
+  /* Scrolled into view, it stops clear of the results tray and its close button. */
+  scroll-margin-bottom: calc(var(--tray-h, 0px) + 34px);
 }
 
 /* On narrow screens the buttons wrap below instead of squeezing the input. */
@@ -1288,20 +1337,103 @@ a:focus-visible {
   margin: 16px 6px 0;
 }
 
+/* ----- Search results: a carousel pinned to the bottom of the page ----- */
+
+.results-tray {
+  /* Lines the first card up with the page's content on a wide screen. */
+  --tray-pad: max(20px, calc(50% - 680px));
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  /* Over the page, under the stage when it fills the window. */
+  z-index: 50;
+  border-top: 2px solid var(--red);
+  background: linear-gradient(180deg, rgba(30, 30, 42, 0.97), rgba(8, 8, 12, 0.98));
+  box-shadow:
+    0 -3px 26px var(--red-glow),
+    0 -18px 50px rgba(0, 0, 0, 0.7);
+  animation: tray-in 0.3s ease-out;
+}
+
+/* The close button rides on the tray's top edge, across from the title plate. */
+.results-close {
+  position: absolute;
+  top: -19px;
+  right: var(--tray-pad);
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-radius: 10px;
+  font-size: 1.5rem;
+  line-height: 1;
+  color: #fff;
+  background: var(--surface-2);
+  box-shadow: 0 3px 0 var(--ink);
+  transition: background 0.15s, border-color 0.15s, scale 0.14s var(--pop);
+}
+
+.results-close:hover,
+.results-close:focus-visible {
+  border-color: var(--red);
+  background: var(--red);
+  scale: 1.1;
+}
+
+.results-close:active {
+  scale: 0.94;
+}
+
+/* The row scrolls sideways, by swipe or with the arrows. The space above and below
+   leaves room for a card to lift and glow without being cut off. */
 .results {
   list-style: none;
-  padding: 0;
-  margin: 24px 0 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: 20px 18px;
+  margin: 0;
+  padding: 34px var(--tray-pad) 20px;
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: var(--tray-pad);
+  scrollbar-width: none;
+}
+
+.results::-webkit-scrollbar {
+  display: none;
+}
+
+/* Arrows at the two ends of the row, twins of the fullscreen button. An end with
+   nothing past it has no arrow. */
+.results-nav {
+  top: 50%;
+  bottom: auto;
+  translate: 0 -50%;
+  opacity: 1;
+}
+
+.results-prev {
+  left: 12px;
+  right: auto;
+}
+
+.results-next {
+  right: 12px;
+}
+
+.results-nav:disabled {
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* Song cards are dealt in one after the other and lift off the table on hover. */
 .result-card {
+  flex: 0 0 clamp(160px, 14vw, 200px);
+  scroll-snap-align: start;
   display: flex;
   flex-direction: column;
-  padding: 0 0 16px;
+  padding: 0 0 12px;
   overflow: hidden;
   transition: translate 0.18s var(--pop), rotate 0.18s var(--pop), border-color 0.15s, box-shadow 0.18s;
   animation: card-in 0.4s var(--pop) backwards;
@@ -1339,7 +1471,7 @@ a:focus-visible {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   width: 100%;
   padding: 0;
   border: 0;
@@ -1380,9 +1512,9 @@ a:focus-visible {
 }
 
 .result-add {
-  margin: 12px 12px 0;
-  padding: 8px 12px;
-  font-size: 0.85rem;
+  margin: 10px 10px 0;
+  padding: 6px 10px;
+  font-size: 0.8rem;
 }
 
 .result-card img {
@@ -1390,12 +1522,14 @@ a:focus-visible {
   width: 100%;
   aspect-ratio: 16 / 9;
   object-fit: cover;
-  margin-bottom: 6px;
+  margin-bottom: 5px;
 }
 
+/* Two lines, taken or not, so every card in the row is the same height. */
 .result-title {
-  padding: 0 12px;
-  font-size: 0.92rem;
+  padding: 0 10px;
+  min-height: 2.7em;
+  font-size: 0.86rem;
   font-weight: 600;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1404,9 +1538,12 @@ a:focus-visible {
 }
 
 .result-channel {
-  padding: 0 12px;
-  font-size: 0.82rem;
+  padding: 0 10px;
+  font-size: 0.78rem;
   color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ----- Sidebar ----- */
@@ -1426,7 +1563,8 @@ a:focus-visible {
 }
 
 /* Title plate, tilted and half out of the frame like a game menu tab */
-.sidebar .panel > h2 {
+.sidebar .panel > h2,
+.results-tray > h2 {
   position: absolute;
   top: -15px;
   left: 14px;
@@ -1440,6 +1578,11 @@ a:focus-visible {
     0 3px 0 var(--red-lo),
     0 7px 14px rgba(0, 0, 0, 0.5);
   transform: skewX(-9deg) rotate(-2deg);
+}
+
+/* On the results tray the plate starts where the first card does. */
+.results-tray > h2 {
+  left: var(--tray-pad);
 }
 
 .qr-card {
@@ -2116,6 +2259,12 @@ a:focus-visible {
   from {
     opacity: 0;
     scale: 0.6;
+  }
+}
+
+@keyframes tray-in {
+  from {
+    translate: 0 100%;
   }
 }
 

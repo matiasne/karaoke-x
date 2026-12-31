@@ -7,7 +7,7 @@ Karaoke with live judges. The host picks a YouTube karaoke video and judges join
 The **Mode** switch at the top of the host screen picks how the judges judge. It can be changed at any time, even in the middle of a song.
 
 - **X** is the game described above.
-- **Score** gives each judge a bar that runs from red to green in place of the X button. Sliding along it sets a score from 0 to 100. The scores stay secret while the song plays: the desk only shows a check mark for each judge who has scored. Nobody is eliminated. The song plays to the end, and then the host clicks **Show final score** to reveal one number, the sum of all the judges' scores. Judges can still set or change their score after the song ends, until the next one starts.
+- **Score** gives each judge a bar that runs from red to green in place of the X button. Sliding along it sets a score from 0 to 100. The scores stay secret while the song plays: the desk only shows a check mark for each judge who has scored. Nobody is eliminated. The song plays to the end, and then the host clicks **Show final score** to reveal one number, the sum of all the judges' scores. To cut a song short, click **Stop & show score** at the right edge of the video. It stops the song and shows the final score right away, and it works in fullscreen too. Judges can still set or change their score after the song ends, until the next one starts.
 
 ## Singers and leaderboard
 
@@ -17,7 +17,7 @@ The podium button on the judges' desk opens the leaderboard. It adds up each sin
 
 ## Playlist
 
-Line up songs ahead of time with **+ Playlist**. The button is on every search result, and it appears next to **Sing** when you paste a YouTube link. The songs wait in the Playlist panel, which shows the next four. **Show more** opens the rest. Drag a song up or down to change the order. On a touch screen, drag it by the dots on its left. When a round ends, **Next song** on the screen starts the next one, and it works in fullscreen too. **Skip to next** in the panel moves on in the middle of a song. The playlist lives in the host page, so reloading the page clears it.
+Line up songs ahead of time with **+ Playlist**. The button is on every search result, and it appears next to **Sing** when you paste a YouTube link. Search results open in a carousel pinned to the bottom of the page. It stays open while you add songs, and **×** or **Esc** closes it. The songs wait in the Playlist panel, which shows the next four. **Show more** opens the rest. Drag a song up or down to change the order. On a touch screen, drag it by the dots on its left. When a round ends, **Next song** on the screen starts the next one, and it works in fullscreen too. **Skip to next** in the panel moves on in the middle of a song. The playlist lives in the host page, so reloading the page clears it.
 
 ## Fullscreen
 
@@ -28,7 +28,7 @@ Click the fullscreen button on the judges' desk (or press **F**) to fill the scr
 - The **host's browser is the game server.** All state lives in memory on the host page.
 - Judges connect **directly** to the host over WebRTC using [PeerJS](https://peerjs.com). PeerJS's free public broker only introduces the peers. It stores nothing and needs no account.
 - Sounds are synthesized with the Web Audio API, so there are no audio files.
-- If the host reloads the page, a new room (and QR code) is created and judges need to scan again.
+- The room code is saved in the host's browser, so the QR code stays the same after a reload and the judges' phones reconnect on their own. The game itself starts over. A second host tab in the same browser gets a room of its own, which lasts until that tab is reloaded.
 
 ## Pages
 
