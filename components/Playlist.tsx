@@ -126,10 +126,13 @@ export function Playlist({
             else if (i > active.from && i <= active.to) offset = -active.shift;
             else if (i < active.from && i >= active.to) offset = active.shift;
           }
+          // The songs around the dragged one slide to their offsets. Each song carries the slide
+          // itself, so on the drop it loses the slide and its offset together and lands at once.
+          const dragClass = active?.from === i ? "dragging" : "sliding";
           return (
             <li
               key={song.key}
-              className={active?.from === i ? "dragging" : undefined}
+              className={active ? dragClass : undefined}
               style={offset ? { transform: `translateY(${offset}px)` } : undefined}
               onPointerDown={(e) => onPointerDown(e, song.key, i)}
               onPointerMove={onPointerMove}

@@ -11,6 +11,7 @@ import {
 } from "@/lib/protocol";
 import {
   SINGER_NAME_MAX,
+  remoteSongKey,
   songLabel,
   withoutSong,
   withSinger,
@@ -131,9 +132,8 @@ function RemoteControls({ room, remoteKey }: { room: string; remoteKey: string }
   };
 
   const addSong = (id: string, title: string | null, singer: string) => {
-    // The screen gives the song its key. Until its copy arrives, the song goes by a key of its own.
-    const key = -(seqRef.current + 1);
-    run({ type: "add", id, title, singer }, (list) => [...list, { key, id, title, singer }]);
+    const key = remoteSongKey();
+    run({ type: "add", key, id, title, singer }, (list) => [...list, { key, id, title, singer }]);
   };
 
   return (

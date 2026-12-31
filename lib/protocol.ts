@@ -30,9 +30,10 @@ export type JudgeMessage =
 
 // --- The host's remote (/host): a phone that works the host screen's controls ---
 
-// What the remote asks the screen to do. A song in the playlist is named by its key.
+// What the remote asks the screen to do. A song in the playlist is named by its key. The remote
+// makes the key of a song it adds, so it can go on working with the song before the screen answers.
 export type RemoteCommand =
-  | { type: "add"; id: string; title: string | null; singer: string }
+  | { type: "add"; key: number; id: string; title: string | null; singer: string }
   | { type: "remove"; key: number }
   | { type: "move"; key: number; to: number }
   | { type: "singer"; key: number; singer: string }

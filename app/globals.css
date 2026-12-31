@@ -1740,7 +1740,7 @@ a:focus-visible {
 }
 
 /* While a song is dragged, the others slide out of its way. */
-.playlist.is-sorting li {
+.playlist li.sliding {
   transition: transform 0.18s ease;
 }
 
@@ -1762,7 +1762,6 @@ a:focus-visible {
   background: var(--surface-2);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.7);
   scale: 1.03;
-  transition: none;
 }
 
 /* Fills the left end of the row. Touch drags start here, so swiping over a song still scrolls the page. */

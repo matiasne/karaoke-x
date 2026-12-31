@@ -9,6 +9,12 @@ export type PlaylistSong = {
   singer: string;
 };
 
+// The key of a song added from a remote. The screen counts its own keys up from 1, so a remote's
+// are negative, and random so that two remotes don't make the same one.
+export function remoteSongKey() {
+  return -1 - Math.floor(Math.random() * 1e9);
+}
+
 // Longest name a singer can have, the same as a judge's.
 export const SINGER_NAME_MAX = 24;
 

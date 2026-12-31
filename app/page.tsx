@@ -527,8 +527,10 @@ export default function HostPage() {
   );
 
   const addToPlaylist = useCallback(
-    (id: string, title?: string | null, singer = "") => {
-      const key = ++playlistKeyRef.current;
+    // A song added from a remote comes with the key the remote made for it.
+    (id: string, title?: string | null, singer = "", key = ++playlistKeyRef.current) => {
+      // Two songs can't go by the same key.
+      if (playlistRef.current.some((s) => s.key === key)) return;
       setPlaylist((list) => [...list, { key, id, title: title ?? null, singer }]);
       // Pasted links come without a title; look it up so the list is readable.
       if (!title) {
@@ -634,7 +636,7 @@ export default function HostPage() {
   const runCommand = useEffectEvent((command: RemoteCommand) => {
     switch (command.type) {
       case "add":
-        return addToPlaylist(command.id, command.title, command.singer.slice(0, SINGER_NAME_MAX));
+        return addToPlaylist(command.id, command.title, command.singer.slice(0, SINGER_NAME_MAX), command.key);
       case "remove":
         return removeFromPlaylist(command.key);
       case "move":
